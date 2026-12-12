@@ -4,7 +4,7 @@ Rebuild total dari proyek web lama (versi Three.js polos di `../legacy/`).
 Arsitektur baru: **TypeScript + Vite** untuk antarmuka dan game,
 **Rust → WebAssembly** untuk komputasi berat, **Three.js** untuk grafis.
 Hanya data terverifikasi yang diwarisi dari proyek lama: tekstur NASA/USGS,
-elemen orbit JPL, katalog bintang HYG, dan garis rasi Stellarium —
+elemen orbit JPL, katalog bintang HYG, dan garis rasi Stellarium -
 semuanya diolah ulang oleh pipeline di repo ini.
 
 ## Menjalankan
@@ -71,11 +71,23 @@ cocok dengan hukum bola langit dari RA/Dec referensi).
   fase Bulan dari geometri nyata, tanggal simulasi = tanggal
   sebenarnya saat halaman dibuka.
 
+## Mode Permukaan (POV)
+
+Klik benda lalu **Berada di Permukaan**: kamera berada di titik
+lintang/bujur nyata benda itu (default Bumi: Cianjur), dengan langit
+siang/senja/malam sesuai posisi Matahari sebenarnya. Seret untuk
+melihat sekeliling, roda untuk zoom lensa, WASD untuk berpindah tempat.
+Tekstur detail permukaan memakai **tile resmi NASA**: GIBS
+Blue Marble (~250 m/px) untuk Bumi, NASA Trek untuk Mars (Viking
+232 m/px), Bulan (LRO LOLA), dan Io (Galileo 1 km/px). Benda lain
+memakai peta global NASA yang sama dengan permukaan planetnya.
+Tidak ada tekstur karangan/prosedural di permukaan mana pun.
+
 ## Skala
 
 Semua benda langit **skala 1:1** (1 unit dunia = 1 jari-jari Bumi).
 Yang diperbesar hanya wahana buatan manusia (jet, stasiun, gerbang,
-probe) agar bisa dimainkan — planet luar pun tetap memerlukan warp.
+probe) agar bisa dimainkan: planet luar pun tetap memerlukan warp.
 
 ## Deploy
 

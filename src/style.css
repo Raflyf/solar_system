@@ -1,9 +1,9 @@
 /* =======================================================================
-   Solarium v2 — sistem desain "cosmic editorial"
+   Solarium v2: sistem desain "cosmic editorial"
    -----------------------------------------------------------------------
    Bahasa visual dipinjam dari proyek video-studio pengguna:
    kartu putih tegas, tinta #14181F, aksen biru elektrik #1F56B3,
-   tipografi Inter 800 rapat — diterapkan di atas kanvas antariksa gelap.
+   tipografi Inter 800 rapat: diterapkan di atas kanvas antariksa gelap.
    Panel kokpit mode jet tetap gelap kaca (keterbacaan saat terbang).
    ======================================================================= */
 
@@ -230,6 +230,10 @@ body.ui-hidden #btnDrawer { display: none !important; }
 body.jet-active #hudInfo { display: none; }
 body.jet-active #bodyPanel,
 body.jet-active #infoPanel { display: none !important; }
+body.surface-active #bodyPanel,
+body.surface-active #timeBar,
+body.surface-active #hudInfo,
+body.surface-active #skyInfo { display: none !important; }
 
 /* ---------- bilah waktu ---------- */
 #timeBar {
@@ -276,6 +280,41 @@ body.jet-active #infoPanel { display: none !important; }
 .help-table td:first-child { white-space: nowrap; width: 36%; }
 .help-note { margin-top: 10px; font-size: 12px; line-height: 1.6; color: #5a626e; font-weight: 600; }
 
+/* ---------- bilah permukaan (POV) ---------- */
+#surfaceBar {
+  position: fixed; left: 14px; bottom: 18px; z-index: 45;
+  width: 302px; max-width: calc(100vw - 28px);
+  padding: 12px 14px 10px;
+}
+#surfaceBar .panel-head { padding: 0 0 8px; }
+#surfaceBar .panel-head h2 { font-size: 13px; font-weight: 900; letter-spacing: 0.12em; }
+#surfaceBar .panel-head h2 span { color: var(--accent); }
+#sbPresetRow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; font-weight: 800; color: #5a626e; }
+#sbPresetRow select, .sb-grid select {
+  flex: 1; background: #fff; color: var(--ink);
+  border: 2px solid var(--ink); border-radius: 8px;
+  font-size: 12.5px; font-weight: 700; padding: 4px 6px; min-width: 0;
+}
+.sb-grid {
+  display: grid; grid-template-columns: 72px 1fr 74px; align-items: center;
+  gap: 5px 8px; font-size: 12px; font-weight: 800; color: #5a626e;
+}
+.sb-grid input[type="range"] { width: 100%; accent-color: var(--accent); }
+.sb-grid span { font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; text-align: right; }
+.sb-row {
+  display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 9px;
+  font-size: 12px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums;
+}
+.sb-row b { color: var(--accent); }
+#surfaceBar .panel-note { margin-left: 0; margin-right: 0; }
+.scrub-wrap {
+  display: flex; align-items: center; gap: 10px; flex: 1 1 100%;
+  border-top: 1px solid rgba(255,255,255,.12); padding-top: 8px;
+}
+.scrub-wrap label { font-size: 11px; font-weight: 800; letter-spacing: .06em; color: #9fc6da; white-space: nowrap; }
+#timeScrub { flex: 1; accent-color: var(--gold); height: 22px; cursor: pointer; }
+#scrubLabel { font-size: 12px; font-weight: 800; color: var(--gold); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
 /* ---------- pemuatan ---------- */
 #loader {
   position: fixed; inset: 0; z-index: 100;
@@ -305,7 +344,7 @@ body.jet-active #infoPanel { display: none !important; }
 #errorBox h2 { margin: 0 0 8px; font-size: 19px; font-weight: 900; }
 
 /* =======================================================================
-   HUD MODE JET (gelap kaca — dibaca sekilas saat terbang)
+   HUD MODE JET (gelap kaca: dibaca sekilas saat terbang)
    ======================================================================= */
 #jetHud {
   position: fixed; inset: 0; z-index: 55;
@@ -443,6 +482,7 @@ body.jet-active #infoPanel { display: none !important; }
   #jetRadar { width: 104px; height: 104px; right: 10px; bottom: 62px; }
   #jetToast { bottom: 180px; font-size: 12px; }
   #skyInfo, #hudInfo { display: none; }
+  #surfaceBar { left: 8px; right: 8px; width: auto; bottom: 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition-duration: 0.01ms !important; }

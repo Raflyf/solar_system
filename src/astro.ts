@@ -3,14 +3,14 @@
  *
  * Sumber data (diverifikasi silang dengan proyek lama):
  * - Planet: elemen Kepler JPL "Approximate Positions of the Planets"
- *   Tabel 1 (Standish 1992), NASA/JPL — https://ssd.jpl.nasa.gov/planets/approx_pos.html
+ *   Tabel 1 (Standish 1992), NASA/JPL: https://ssd.jpl.nasa.gov/planets/approx_pos.html
  * - Satelit: JPL Solar System Dynamics "satellite elements"
  *   https://ssd.jpl.nasa.gov/sats/elem/ (M0, simpul, periapsis, periode);
  *   Bulan memakai elemen ringkas Meeus.
  * - Tekstur & info benda: NASA/USGS (folder assets proyek lama).
  *
  * Fungsi `*Fallback` adalah implementasi TypeScript yang setara dengan
- * inti Rust/WASM (rust-core) — dipakai hanya bila WASM gagal dimuat.
+ * inti Rust/WASM (rust-core): dipakai hanya bila WASM gagal dimuat.
  */
 import * as THREE from 'three';
 
@@ -80,13 +80,13 @@ export const PLANETS: PlanetDef[] = [
     key: 'earth', name: 'Bumi', radiusKm: 6371, rotationHours: 23.9345, periodDays: 365.256,
     tiltDeg: 23.44, poleAzimuthDeg: 35, flattening: 0.00335, color: 0x2a5a9e, tex: 'earth_day.jpg',
     atmo: { color: 0x4d9fff, strength: 0.9, radiusFactor: 1.025 }, spec: 0.85,
-    info: [['Diameter', '12.742 km'], ['Jarak dari Matahari', '149,6 juta km (1 SA)'], ['Periode orbit', '365,25 hari Bumi'], ['Rotasi', '23 jam 56 menit'], ['Suhu rata-rata', '± 15 °C (NASA: 288 K)'], ['Satelit', '1 — Bulan']],
+    info: [['Diameter', '12.742 km'], ['Jarak dari Matahari', '149,6 juta km (1 SA)'], ['Periode orbit', '365,25 hari Bumi'], ['Rotasi', '23 jam 56 menit'], ['Suhu rata-rata', '± 15 °C (NASA: 288 K)'], ['Satelit', '1: Bulan']],
   },
   {
     key: 'mars', name: 'Mars', radiusKm: 3390, rotationHours: 24.6229, periodDays: 686.98,
     tiltDeg: 25.19, poleAzimuthDeg: 325, flattening: 0.0059, color: 0xc1603a, tex: 'mars.jpg',
     atmo: { color: 0xd98a5e, strength: 0.3, radiusFactor: 1.04 }, spec: 0.02,
-    info: [['Diameter', '6.779 km'], ['Jarak dari Matahari', '227,9 juta km (1,52 SA)'], ['Periode orbit', '687 hari Bumi'], ['Rotasi', '24 jam 37 menit'], ['Suhu permukaan', '−153 °C hingga 20 °C'], ['Satelit', '2 — Phobos & Deimos']],
+    info: [['Diameter', '6.779 km'], ['Jarak dari Matahari', '227,9 juta km (1,52 SA)'], ['Periode orbit', '687 hari Bumi'], ['Rotasi', '24 jam 37 menit'], ['Suhu permukaan', '−153 °C hingga 20 °C'], ['Satelit', '2: Phobos & Deimos']],
   },
   {
     key: 'jupiter', name: 'Jupiter', radiusKm: 71492, rotationHours: 9.925, periodDays: 4332.589,
@@ -106,7 +106,7 @@ export const PLANETS: PlanetDef[] = [
     tiltDeg: 97.77, poleAzimuthDeg: 140, flattening: 0.0229, color: 0xa8e0e4, tex: 'uranus.jpg',
     atmo: { color: 0xbcecf0, strength: 0.5, radiusFactor: 1.06 }, spec: 0.12,
     ring: { innerKm: 41800, outerKm: 51150, faint: true },
-    info: [['Diameter', '51.118 km'], ['Jarak dari Matahari', '2,87 miliar km (19,2 SA)'], ['Periode orbit', '84 tahun Bumi'], ['Rotasi', '17 jam 14 menit (menggelinding)'], ['Kemiringan poros', '97,8° — nyaris rebah'], ['Satelit', '29 yang diketahui (NASA, 2026)']],
+    info: [['Diameter', '51.118 km'], ['Jarak dari Matahari', '2,87 miliar km (19,2 SA)'], ['Periode orbit', '84 tahun Bumi'], ['Rotasi', '17 jam 14 menit (menggelinding)'], ['Kemiringan poros', '97,8°: nyaris rebah'], ['Satelit', '29 yang diketahui (NASA, 2026)']],
   },
   {
     key: 'neptune', name: 'Neptunus', radiusKm: 24764, rotationHours: 16.11, periodDays: 60189.0,
@@ -117,7 +117,7 @@ export const PLANETS: PlanetDef[] = [
   },
 ];
 
-/** Arah kutub utara planet (RA, Dec derajat J2000) — IAU WGCCRE
+/** Arah kutub utara planet (RA, Dec derajat J2000): IAU WGCCRE
  * (Archinal et al. 2018), sama dengan data terverifikasi proyek lama. */
 export const PLANET_POLES: Record<string, [number, number]> = {
   mercury: [281.0103, 61.4155],
@@ -252,7 +252,7 @@ export function moonsIntoFallback(days: number, out: Float32Array): void {
     let omegaDeg: number;
     let meanRad: number;
     if (i === 0) {
-      // Bulan — laju fundamental Meeus (derajat per abad Julian)
+      // Bulan: laju fundamental Meeus (derajat per abad Julian)
       const T = days / 36525;
       nodeDeg = 125.045 - 1934.1362 * T;
       omegaDeg = -41.692 + 6003.15 * T; // argumen perigee = ϖ − Ω (J2000: 83,353−125,045)

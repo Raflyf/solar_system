@@ -3,7 +3,7 @@
   "private": true,
   "version": "2.0.0",
   "type": "module",
-  "description": "Solarium v2 — tata surya 1:1 TypeScript/Vite dengan langit Bima Sakti nyata, katalog HYG, dan mode jet JF-01",
+  "description": "Solarium v2: tata surya 1:1 TypeScript/Vite dengan langit Bima Sakti nyata, katalog HYG, dan mode jet JF-01",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

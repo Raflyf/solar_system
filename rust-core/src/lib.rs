@@ -1,4 +1,4 @@
-//! Solarium Core — komputasi berat untuk web (dijadikan WebAssembly).
+//! Solarium Core: komputasi berat untuk web (dijadikan WebAssembly).
 //!
 //! Isi:
 //! - `planets_into`  : posisi 8 planet dari elemen Kepler JPL
@@ -175,7 +175,7 @@ pub fn moon_local_units(idx: usize, days_since_j2000: f64, out: &mut [f32; 3]) {
     let (a_km, e, incl_deg) = (el[0], el[1], el[2]);
     let (mut node_deg, mut omega_deg, mean_rad);
     if idx == 0 {
-        // Bulan — laju fundamental Meeus (derajat per abad Julian):
+        // Bulan: laju fundamental Meeus (derajat per abad Julian):
         // L' 481267,8813 · M' 477198,8676 · F 483202,0175
         // Ω  = 125,045 − 1934,1362·T   (simpul regresi, periode 18,6 thn)
         // ϖ  = 83,353 + 4069,0137·T    (perigee, periode 8,85 thn)

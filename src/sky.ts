@@ -3,7 +3,7 @@
  * nyata dengan warna spektral, garis rasi, dan sprite objek langit dalam.
  *
  * Kalibrasi Bima Sakti (terverifikasi empiris dari piksel tekstur):
- * Tekstur yang dipakai adalah milkyway_eso_reproj.jpg — panorama
+ * Tekstur yang dipakai adalah milkyway_eso_reproj.jpg: panorama
  * EKUATOR dengan U = 0,5−(RA−266,405)/360 dan baris-atas = (90−Dec)/180
  * (diuji pada GC/Cygnus/Carina: kecerahan 197/85/52 vs <12 pada tanda
  * sebaliknya). Bola langit buatan sendiri memakai konvensi
@@ -114,8 +114,42 @@ export async function buildSky(ctx: Ctx, textures: TextureStore): Promise<SkyBui
   const mwFile = 'milkyway_eso.jpg';
   const mwTex = await textures.loadSprite(mwFile);
   mwTex.wrapS = THREE.RepeatWrapping;
-  const mwMat = new THREE.MeshBasicMaterial({ map: mwTex, side: THREE.DoubleSide, toneMapped: false, depthWrite: false });
-  mwMat.color.setScalar(1.3);
+  const mwMat = new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: mwTex }, uBoost: { value: 1.3 } },
+    vertexShader: [
+      '#include <common>',
+      '#include <logdepthbuf_pars_vertex>',
+      'varying vec2 vUv;',
+      'varying vec3 vLocalDir;',
+      'void main() {',
+      '  vUv = uv;',
+      '  vLocalDir = normalize(position);',
+      '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+      '  #include <logdepthbuf_vertex>',
+      '}',
+    ].join('\n'),
+    fragmentShader: [
+      '#include <common>',
+      '#include <logdepthbuf_pars_fragment>',
+      'uniform sampler2D uMap;',
+      'uniform float uBoost;',
+      'varying vec2 vUv;',
+      'varying vec3 vLocalDir;',
+      'void main() {',
+      '  #include <logdepthbuf_fragment>',
+      '  vec3 col = texture2D(uMap, vUv).rgb;',
+      // pita ekuirektangular berjepit di kutub: redupkan agar tidak tampak
+      // seperti sapuan radial aneh di dekat kutub langit
+      '  float lat = abs(asin(clamp(vLocalDir.y, -1.0, 1.0)));',
+      '  float poleFade = 1.0 - 0.88 * smoothstep(1.05, 1.45, lat);',
+      '  gl_FragColor = vec4(col * uBoost * poleFade, 1.0);',
+      '  #include <colorspace_fragment>',
+      '}',
+    ].join('\n'),
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    transparent: true,
+  });
   const milkyway = new THREE.Mesh(buildSkySphereGeometry(SKY_R), mwMat);
   const eqA = radecToThreeDir(266.405, 0, new THREE.Vector3());
   const eqB = radecToThreeDir(356.405, 0, new THREE.Vector3());
@@ -182,6 +216,7 @@ export async function buildSky(ctx: Ctx, textures: TextureStore): Promise<SkyBui
     uniforms: {
       uTime: { value: 0 },
       uScale: { value: 768 },
+      uOpacity: { value: 1 },
     },
     vertexShader: [
       '#include <common>',
@@ -191,6 +226,7 @@ export async function buildSky(ctx: Ctx, textures: TextureStore): Promise<SkyBui
       'attribute float aPhase;',
       'uniform float uScale;',
       'uniform float uTime;',
+      'uniform float uOpacity;',
       'varying vec3 vColor;',
       'varying float vTw;',
       'void main() {',
@@ -205,6 +241,7 @@ export async function buildSky(ctx: Ctx, textures: TextureStore): Promise<SkyBui
     fragmentShader: [
       '#include <common>',
       '#include <logdepthbuf_pars_fragment>',
+      'uniform float uOpacity;',
       'varying vec3 vColor;',
       'varying float vTw;',
       'void main() {',
@@ -212,7 +249,7 @@ export async function buildSky(ctx: Ctx, textures: TextureStore): Promise<SkyBui
       '  float d = length(gl_PointCoord - 0.5);',
       '  float halo = smoothstep(0.5, 0.04, d);',
       '  float core = smoothstep(0.16, 0.0, d) * 1.7;',
-      '  vec3 col = vColor * (halo * 0.55 + core) * vTw;',
+      '  vec3 col = vColor * (halo * 0.55 + core) * vTw * uOpacity;',
       '  gl_FragColor = vec4(col, 1.0);',
       '}',
     ].join('\n'),
@@ -250,7 +287,7 @@ export async function buildSky(ctx: Ctx, textures: TextureStore): Promise<SkyBui
   for (const dso of DSO_DEFS) {
     const tex = await textures.loadSprite(dso.tex);
     const dir = radecToThreeDir(dso.ra, dso.dec, new THREE.Vector3());
-    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, opacity: dso.opacity, depthWrite: false });
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, opacity: dso.opacity, depthWrite: false, blending: THREE.AdditiveBlending });
     const spr = new THREE.Sprite(mat);
     const size = DSO_R * dso.sizeDeg * DEG;
     spr.scale.set(size, size, 1);

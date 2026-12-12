@@ -19,7 +19,7 @@ import {
 import { makeGlowTexture, makeRingStripesTexture, proceduralTexture, type TextureStore } from './textures';
 import { clampf, type Ctx, type RuntimeBody } from './state';
 
-const PLANET_VERT = [
+export const PLANET_VERT = [
   '#include <common>',
   '#include <logdepthbuf_pars_vertex>',
   'varying vec2 vUv;',
@@ -35,7 +35,7 @@ const PLANET_VERT = [
   '}',
 ].join('\n');
 
-const PLANET_FRAG = [
+export const PLANET_FRAG = [
   '#include <common>',
   '#include <logdepthbuf_pars_fragment>',
   'uniform sampler2D uDay;',
@@ -46,6 +46,8 @@ const PLANET_FRAG = [
   'uniform float uSpec;',
   'uniform float uNightStrength;',
   'uniform float uCloudOnly;',
+  'uniform vec3 uHazeColor;',
+  'uniform float uHazeStrength;',
   'varying vec2 vUv;',
   'varying vec3 vNormalW;',
   'varying vec3 vPosW;',
@@ -71,7 +73,7 @@ const PLANET_FRAG = [
   '    vec3 lit = dayTex * (0.028 + 1.02 * pow(diffuse, 0.85));',
   // lampu kota: hanya sisi malam, hangat
   '    vec3 night = texture2D(uNight, vUv).rgb * uNightStrength * (1.0 - smoothstep(-0.18, 0.22, ndl));',
-  '    night *= vec3(1.15, 0.92, 0.62) * 2.4;',
+  '    night *= vec3(1.15, 0.92, 0.62) * 1.8;',
   // kilau specular (samudra Bumi): masker dari selisih biru-merah tekstur
   '    vec3 H = normalize(L + V);',
   '    float oceanMask = clamp((dayTex.b - dayTex.r) * 4.0, 0.0, 1.0);',
@@ -84,6 +86,10 @@ const PLANET_FRAG = [
   '    vec3 sunset = vec3(1.0, 0.42, 0.16) * term * 0.09 * (0.35 + dayTex);',
   '    col = lit + night + vec3(spec) + rim + sunset;',
   '  }',
+  // kabut atmosfer tipis (hanya diaktifkan dari mode permukaan)
+  '  float camDistH = length(vPosW - cameraPosition);',
+  '  float hazeF = 1.0 - exp(-uHazeStrength * uHazeStrength * camDistH * camDistH);',
+  '  col = mix(col, uHazeColor, clamp(hazeF, 0.0, 1.0));',
   '  gl_FragColor = vec4(col, alpha);',
   '  #include <colorspace_fragment>',
   '}',
@@ -180,7 +186,7 @@ function hash01(s: string): number {
 }
 
 function poleQuaternion(def: PlanetDef): THREE.Quaternion {
-  // Arah kutub utara nyata (IAU WGCCRE) — bukan azimuth acak: kemiringan
+  // Arah kutub utara nyata (IAU WGCCRE): bukan azimuth acak: kemiringan
   // DAN arah musimnya benar terhadap bidang ekliptika.
   const pole = PLANET_POLES[def.key];
   const axis = pole
@@ -380,6 +386,8 @@ async function buildPlanetBody(
       uSpec: { value: def.spec },
       uNightStrength: { value: isEarth ? 1 : 0 },
       uCloudOnly: { value: 0 },
+        uHazeColor: { value: new THREE.Color(0x000000) },
+        uHazeStrength: { value: 0 },
     },
     vertexShader: PLANET_VERT,
     fragmentShader: PLANET_FRAG,
@@ -416,6 +424,8 @@ async function buildPlanetBody(
         uSpec: { value: 0 },
         uNightStrength: { value: 0 },
         uCloudOnly: { value: 1 },
+        uHazeColor: { value: new THREE.Color(0x000000) },
+        uHazeStrength: { value: 0 },
       },
       vertexShader: PLANET_VERT,
       fragmentShader: PLANET_FRAG,
@@ -529,6 +539,8 @@ async function buildMoonBody(
       uSpec: { value: 0.01 },
       uNightStrength: { value: 0 },
       uCloudOnly: { value: 0 },
+        uHazeColor: { value: new THREE.Color(0x000000) },
+        uHazeStrength: { value: 0 },
     },
     vertexShader: PLANET_VERT,
     fragmentShader: PLANET_FRAG,

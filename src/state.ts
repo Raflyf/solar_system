@@ -103,6 +103,8 @@ export interface Ctx {
   core: CoreApi | null;
   /** katalog bintang terpilih (untuk picking bintang) */
   skyStars: StarRecord[] | null;
+  /** material langit untuk mode permukaan (siang/malam) */
+  skyFx: { milkyway: THREE.ShaderMaterial; starMat: THREE.ShaderMaterial } | null;
   /** posisi render Matahari (render = absolut − pos kamera) */
   sunRenderPos: THREE.Vector3;
   jet: JetApi | null;
@@ -154,6 +156,7 @@ export function createCtxShell(): Ctx {
     },
     core: null,
     skyStars: null,
+    skyFx: null,
     sunRenderPos: new THREE.Vector3(),
     jet: null,
     findBody(key: string) {

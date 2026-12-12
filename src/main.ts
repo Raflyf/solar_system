@@ -1,5 +1,5 @@
 /**
- * Solarium v2 — titik masuk.
+ * Solarium v2: titik masuk.
  *
  * Urutan boot: renderer → inti Rust/WASM (fallback TS) → langit Bima Sakti
  * + katalog HYG → planet/bulan/sabuk → UI → kontrol → mode jet → loop.
@@ -168,10 +168,16 @@ function updateLabels(): void {
   };
 
   const showStars = ctx.app.starNamesOn && showBodies && !!sky;
+  const belowHorizon = (dir: THREE.Vector3): boolean => {
+    const sf = controller?.surface;
+    if (!sf?.active) return false;
+    const dip = Math.acos(1 / (1 + sf.altFrac));
+    return Math.asin(clampf(dir.dot(sf.zenith), -1, 1)) < -dip;
+  };
   for (const { el, star } of starLabelEls) {
     if (!showStars) { el.style.display = 'none'; continue; }
     const pt = skyPoint(star.dir);
-    if (pt.behind || insideDisc(pt.x, pt.y)) { el.style.display = 'none'; continue; }
+    if (pt.behind || belowHorizon(star.dir) || insideDisc(pt.x, pt.y)) { el.style.display = 'none'; continue; }
     el.style.display = 'block';
     el.style.transform = `translate(${pt.x.toFixed(0)}px,${pt.y.toFixed(0)}px) translate(10px,-50%)`;
   }
@@ -179,7 +185,7 @@ function updateLabels(): void {
   for (const { el, dir } of constLabelEls) {
     if (!showConst) { el.style.display = 'none'; continue; }
     const pt = skyPoint(dir);
-    if (pt.behind || insideDisc(pt.x, pt.y)) { el.style.display = 'none'; continue; }
+    if (pt.behind || belowHorizon(dir) || insideDisc(pt.x, pt.y)) { el.style.display = 'none'; continue; }
     el.style.display = 'block';
     el.style.transform = `translate(${pt.x.toFixed(0)}px,${pt.y.toFixed(0)}px) translate(-50%,-50%)`;
   }
@@ -245,6 +251,7 @@ function showInfo(body: RuntimeBody): void {
     table.appendChild(tr);
   }
   ($('btnMoons') as HTMLButtonElement).style.display = body.kind === 'planet' ? '' : 'none';
+  ($('btnSurface') as HTMLButtonElement).style.display = '';
 }
 function hideInfo(): void {
   currentInfoBody = null;
@@ -260,8 +267,8 @@ function showStarInfo(star: StarRecord): void {
   const { raDeg, decDeg } = threeDirToRadec(star.dir);
   const rows: [string, string][] = [
     ['Magnitudo tampak', star.mag.toFixed(2).replace('.', ',')],
-    ['Spektrum', star.spect || '—'],
-    ['Rasi', star.con ? conFull(star.con) : '—'],
+    ['Spektrum', star.spect || '-'],
+    ['Rasi', star.con ? conFull(star.con) : '-'],
     ['Asensio rekta (J2000)', fmtRA(raDeg)],
     ['Deklinasi (J2000)', fmtDec(decDeg)],
   ];
@@ -283,6 +290,7 @@ function showStarInfo(star: StarRecord): void {
     table.appendChild(tr);
   }
   ($('btnMoons') as HTMLButtonElement).style.display = 'none';
+  ($('btnSurface') as HTMLButtonElement).style.display = 'none';
 }
 
 /* ============================== HUD bawah ============================== */
@@ -302,11 +310,13 @@ function updateBottomHud(dt: number): void {
 
   // status kamera
   let mode = 'Terbang bebas';
-  if (ctx.jet?.flying) mode = 'Mode jet JF-01';
+  if (controller?.surface.active) mode = `Di permukaan ${controller.surface.body?.name ?? ''}`;
+  else if (ctx.jet?.flying) mode = 'Mode jet JF-01';
   else if (cs.target) {
     const dKm = Math.max(0, (cs.followDist - cs.target.radiusKm) * RAD_KM);
     mode = `Mengikuti ${cs.target.name} · ketinggian ${fmtKm(dKm)}`;
   }
+  updateSurfaceBar();
   $('hudInfo').textContent = `${mode} · ${Math.round(ctx.app.fps)} FPS`;
 
   // info langit: galaksi pada pusat pandangan + bintang terang terdekat + fase Bulan
@@ -337,7 +347,19 @@ function updateBottomHud(dt: number): void {
       else if (pct > 53) name = 'Cembung';
       phaseTxt = ` · Bulan: ${name} ${pct}%`;
     }
-    $('skyInfo').innerHTML = `Pandangan l=${gal.lDeg.toFixed(0)}° b=${gal.bDeg >= 0 ? '+' : ''}${gal.bDeg.toFixed(0)}° (galaksi)${starTxt}${phaseTxt}`;
+    // gerhana pendekatan dari geometri model saat ini + rentang validitas JPL
+    let eclipseTxt = '';
+    if (earth && moon) {
+      _v.copy(moon.absPos).sub(earth.absPos).normalize();
+      _v2.copy(earth.absPos).multiplyScalar(-1).normalize();
+      const sepDeg = (Math.acos(clampf(_v.dot(_v2), -1, 1)) * 180) / Math.PI;
+      const moonLatDeg = (Math.asin(clampf(_v.y, -1, 1)) * 180) / Math.PI;
+      if (sepDeg < 1.3 && Math.abs(moonLatDeg) < 1.3) eclipseTxt = ' · <b>Gerhana Matahari (sekitar hari ini)</b>';
+      else if (sepDeg > 178.7 && Math.abs(moonLatDeg) < 1.3) eclipseTxt = ' · <b>Gerhana Bulan (sekitar hari ini)</b>';
+    }
+    const yrNow = date.getUTCFullYear();
+    const rangeTxt = yrNow < 1800 || yrNow > 2050 ? ' · Di luar rentang JPL 1800–2050 (akurasi menurun)' : '';
+    $('skyInfo').innerHTML = `Pandangan l=${gal.lDeg.toFixed(0)}° b=${gal.bDeg >= 0 ? '+' : ''}${gal.bDeg.toFixed(0)}° (galaksi)${starTxt}${phaseTxt}${eclipseTxt}${rangeTxt}`;
   }
 }
 
@@ -457,6 +479,101 @@ function showInfoStarOnly(star: StarRecord): void {
 }
 
 /* ============================== UI & pintasan ============================== */
+/* ============================== permukaan (POV) ============================== */
+const SURFACE_DEFAULTS: Record<string, [number, number]> = {
+  earth: [-6.82, 107.14], // Cianjur, Jawa Barat
+  'earth:Bulan': [0.67, 23.47], // lokasi Apollo 11 (Mare Tranquillitatis)
+  mars: [-4.6, 137.4], // kawah Gale (Curiosity)
+};
+const EARTH_PRESETS: [string, number, number][] = [
+  ['Cianjur, Jawa Barat', -6.82, 107.14],
+  ['Jakarta', -6.2, 106.85],
+  ['Bandung', -6.92, 107.61],
+  ['Surabaya', -7.25, 112.75],
+  ['Medan', 3.59, 98.67],
+  ['Makassar', -5.14, 119.4],
+  ['Denpasar, Bali', -8.65, 115.21],
+  ['Jayapura, Papua', -2.55, 140.7],
+  ['Gunung Everest', 27.99, 86.93],
+];
+
+function setupSurfaceBarFor(body: RuntimeBody): void {
+  $('sbBody').textContent = body.name.toUpperCase();
+  ($('sbPresetRow') as HTMLElement).style.display = body.key === 'earth' ? '' : 'none';
+  const altSel = $<HTMLSelectElement>('sbAlt');
+  for (const opt of Array.from(altSel.options)) {
+    const frac = parseFloat(opt.value);
+    opt.textContent = `≈ ${fmtKm(frac * body.radiusKm * RAD_KM)}`;
+  }
+  const latEl = $<HTMLInputElement>('sbLat');
+  const lonEl = $<HTMLInputElement>('sbLon');
+  if (controller) {
+    latEl.value = String(controller.surface.lat);
+    lonEl.value = String(controller.surface.lon);
+  }
+}
+
+function updateSurfaceBar(): void {
+  if (!controller?.surface.active) return;
+  const s = controller.surface;
+  const latEl = $<HTMLInputElement>('sbLat');
+  const lonEl = $<HTMLInputElement>('sbLon');
+  if (document.activeElement !== latEl) latEl.value = String(s.lat);
+  if (document.activeElement !== lonEl) lonEl.value = String(s.lon);
+  $('sbLatVal').textContent = `${Math.abs(s.lat).toFixed(1)}° ${s.lat >= 0 ? 'LU' : 'LS'}`;
+  $('sbLonVal').textContent = `${Math.abs(s.lon).toFixed(1)}° ${s.lon >= 0 ? 'BT' : 'BB'}`;
+  const azDeg = ((s.az * 180) / Math.PI % 360 + 360) % 360;
+  const cardinals = ['Utara', 'Timur Laut', 'Timur', 'Tenggara', 'Selatan', 'Barat Daya', 'Barat', 'Barat Laut'];
+  $('sbCompass').textContent = `${cardinals[Math.round(azDeg / 45) % 8]} ${azDeg.toFixed(0)}°`;
+  const raObs = threeDirToRadec(s.zenith).raDeg;
+  const raSun = threeDirToRadec(s.sunDir).raDeg;
+  let dh = (raObs - raSun) % 360;
+  if (dh < 0) dh += 360;
+  const solarHour = (12 + dh / 15) % 24;
+  const hh = Math.floor(solarHour);
+  const mm = Math.floor((solarHour - hh) * 60);
+  $('sbLocalTime').textContent = `Waktu matahari ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  $('sbSunAlt').textContent = `Matahari ${s.sunAltDeg.toFixed(0)}°`;
+}
+
+function wireSurfaceBarOnce(): void {
+  const presetSel = $<HTMLSelectElement>('sbPreset');
+  for (const [name, lat, lon] of EARTH_PRESETS) {
+    const opt = document.createElement('option');
+    opt.textContent = name;
+    opt.value = `${lat},${lon}`;
+    presetSel.appendChild(opt);
+  }
+  presetSel.addEventListener('change', () => {
+    if (!controller?.surface.active) return;
+    const [lat, lon] = presetSel.value.split(',').map(Number);
+    controller.surface.lat = lat;
+    controller.surface.lon = lon;
+  });
+  $<HTMLInputElement>('sbLat').addEventListener('input', (e) => {
+    if (controller?.surface.active) controller.surface.lat = Number((e.target as HTMLInputElement).value);
+  });
+  $<HTMLInputElement>('sbLon').addEventListener('input', (e) => {
+    if (controller?.surface.active) controller.surface.lon = Number((e.target as HTMLInputElement).value);
+  });
+  $<HTMLSelectElement>('sbAlt').addEventListener('change', (e) => {
+    if (controller?.surface.active) {
+      controller.surface.altFrac = Number((e.target as HTMLSelectElement).value);
+      controller.surface.patchLat = 999; // paksa bangun ulang patch pada span baru
+    }
+  });
+  $('sbExit').addEventListener('click', () => controller?.exitSurface(true));
+  $('btnSurface').addEventListener('click', () => {
+    const b = currentInfoBody ?? ctx.cameraState.target;
+    if (!b || !controller) return;
+    const def = SURFACE_DEFAULTS[b.key] ?? [0, 0];
+    controller.enterSurface(b, def[0], def[1]);
+  });
+}
+
+let scrubbing = false;
+let scrubAnchor = daysNow();
+
 function wireUI(): void {
   const app = ctx.app;
   const btnToggle = (id: string, initial: boolean, fn: (on: boolean) => void) => {
@@ -491,9 +608,8 @@ function wireUI(): void {
     const mwFile = 'milkyway_eso.jpg';
     const tex = await textures.loadSprite(mwFile);
     tex.wrapS = THREE.RepeatWrapping;
-    const mat = sky.milkyway.material as THREE.MeshBasicMaterial;
-    mat.map = tex;
-    mat.needsUpdate = true;
+    const mat = sky.milkyway.material as THREE.ShaderMaterial;
+    mat.uniforms['uMap']!.value = tex;
     console.info(`[solarium] kualitas tekstur: ${next}`);
   });
 
@@ -560,7 +676,30 @@ function wireUI(): void {
   };
   slider.addEventListener('input', applySlider);
   applySlider();
-  $('btnNow').addEventListener('click', () => { ctx.app.days = daysNow(); });
+  const scrubEl = $<HTMLInputElement>('timeScrub');
+  const scrubLabel = (offDays: number) => {
+    const a = Math.abs(offDays);
+    const txt = a < 0.05 ? 'hari ini'
+      : a < 1 ? `${(offDays * 24).toFixed(0).replace('-', '−')} jam`
+      : a < 400 ? `${offDays.toFixed(0).replace('-', '−')} hari`
+      : `${(offDays / 365.25).toFixed(1).replace('-', '−').replace('.', ',')} tahun`;
+    $('scrubLabel').textContent = offDays >= 0 ? `+${txt}` : txt;
+  };
+  const resetScrub = () => {
+    scrubAnchor = daysNow();
+    scrubEl.value = '0';
+    scrubLabel(0);
+  };
+  scrubEl.addEventListener('input', () => {
+    const v = Number(scrubEl.value) / 1000;
+    const off = Math.sign(v) * (Math.exp(Math.abs(v) * Math.log(73001)) - 1);
+    ctx.app.days = scrubAnchor + off;
+    scrubLabel(off);
+  });
+  scrubEl.addEventListener('pointerdown', () => { scrubbing = true; });
+  window.addEventListener('pointerup', () => { scrubbing = false; });
+  scrubEl.addEventListener('change', () => { scrubbing = false; });
+  $('btnNow').addEventListener('click', () => { ctx.app.days = daysNow(); resetScrub(); });
   const dateInput = $<HTMLInputElement>('dateInput');
   const nowDate = jdToDate(J2000_JD + daysNow());
   dateInput.value = nowDate.toISOString().slice(0, 10);
@@ -571,6 +710,7 @@ function wireUI(): void {
   });
 
   wireSearch();
+  wireSurfaceBarOnce();
   wireShortcuts(setPaused, setUiHidden);
 }
 
@@ -656,6 +796,10 @@ async function boot(): Promise<void> {
   setLoading(18, 'Menyusun langit Bima Sakti & bintang HYG…');
   sky = await buildSky(ctx, textures);
   ctx.skyStars = sky.stars;
+  ctx.skyFx = {
+    milkyway: sky.milkyway.material as THREE.ShaderMaterial,
+    starMat: sky.starMaterial,
+  };
   initStarMarker();
 
   setLoading(30, 'Menata planet dengan tekstur NASA…');
@@ -682,6 +826,11 @@ async function boot(): Promise<void> {
     },
     onStarPick(star) {
       selectStar(star);
+    },
+    onSurface(active, body) {
+      $('surfaceBar').classList.toggle('hidden-light', !active);
+      document.body.classList.toggle('surface-active', active);
+      if (active && body) setupSurfaceBarFor(body);
     },
     onTourChange(active) {
       window.dispatchEvent(new CustomEvent('sol-tour', { detail: active }));
@@ -728,7 +877,7 @@ function loop(now: number): void {
   fpsAcc += dt;
   if (fpsAcc > 0.5) { ctx.app.fps = fpsFrames / fpsAcc; fpsFrames = 0; fpsAcc = 0; }
 
-  if (!ctx.app.paused && controller) {
+  if (!ctx.app.paused && !scrubbing && controller) {
     ctx.app.days += dt * ctx.app.daysPerSecond * controller.effectiveTimeScale();
   }
   computePositions(ctx);

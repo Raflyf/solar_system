@@ -1,10 +1,10 @@
-# Solarium v2 — Product Brief
+# Solarium v2: Product Brief
 
 Inferensi dari brief eksplisit pengguna (12 Des 2026), bukan wawancara.
 
 ## Pengguna & tujuan
 Penjelajah antariksa rumahan berbahasa Indonesia yang ingin merasakan
-tata surya sebenarnya — bukan kartun — lalu menerbangkannya sebagai game.
+tata surya sebenarnya: bukan kartun: lalu menerbangkannya sebagai game.
 
 ## Janji produk
 1. **Skala 1:1 nyata.** Jarak dan radius benda langit asli (unit dunia =
@@ -17,11 +17,12 @@ tata surya sebenarnya — bukan kartun — lalu menerbangkannya sebagai game.
    termasuk fase Bulan dari geometri Matahari–Bulan–Bumi.
 4. **Bisa diterbangkan.** Jet JF-01 dengan fisika inersia + pewarisan
    gerak planet induk, misi berantai, warp, autopilot, radar, dan suara
-   sintetis — tanpa mengubah skala fisiknya.
+   sintetis: tanpa mengubah skala fisiknya.
 
-## Bukan tujuan
-- Mode POV permukaan (Google Earth) versi lama: tidak dibawa ke v2
-  (fungsi itu tetap ada di aplikasi lama / folder `legacy/`).
+## Bukan tujuan awal (kini sudah ditambahkan)
+- Mode POV permukaan (Google Earth) ditambahkan setelah rilis awal v2:
+  pengamat di permukaan planet/satelit mana pun dengan lat/bujur nyata,
+  tekstur detail dari tile resmi NASA (GIBS/Trek) bila tersedia.
 - Panel peristiwa langit historis: ditunda; inti v2 adalah langit,
   planet, dan penerbangan.
 
@@ -32,4 +33,4 @@ tata surya sebenarnya — bukan kartun — lalu menerbangkannya sebagai game.
   Fallback TypeScript yang setara bila WASM gagal dimuat.
 - Teksur & data lama dipakai ulang sebagai aset terverifikasi
   (NASA/USGS textures, STARS_LABELED/OTHER, skycultures Stellarium);
-  kode lama tidak dipakai — dirangkum sebagai referensi di `legacy/`.
+  kode lama tidak dipakai: dirangkum sebagai referensi di `legacy/`.

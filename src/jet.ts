@@ -1,5 +1,5 @@
 /**
- * JF-01 GARUDA — mode jet yang bisa diterbangkan di tata surya 1:1.
+ * JF-01 GARUDA: mode jet yang bisa diterbangkan di tata surya 1:1.
  *
  * Fisika: kecepatan relatif disimpan terpisah; setiap frame jet mewarisi
  * kecepatan absolut benda jangkar terdekat (planet induk) sehingga tetap
@@ -59,13 +59,13 @@ function fmtTime(sec: number): string {
 }
 
 const MISSION_TEXT: [string, string][] = [
-  ['MISI 1 — PATROLI STASIUN GARUDA', 'Merapat ke Stasiun Garuda di orbit Bumi. Hampir sampai = bahan bakar & hull terisi otomatis.'],
-  ['MISI 2 — TERBANG BULAN', 'Terbang mendekati Bulan sampai jaraknya < 45.000 km dari pusat. Jarak Bumi→Bulan 384.400 km — warp (X) sangat membantu.'],
-  ['MISI 3 — GERBANG SABUK ASTEROID', 'Lewati 3 gerbang hijau di sabuk utama (2,7 SA). Tekan X untuk warp ke gerbang aktif.'],
-  ['MISI 4 — SELFI DI CINCIN SATURNUS', 'Masuk ke bidang cincin Saturnus dan tahan posisi 2,5 detik untuk memindai cincin (termasuk Divisi Cassini).'],
-  ['MISI 5 — PULANG KE BUMI', 'Kembali ke Bumi dan tahan posisi dekat Bumi selama 2 detik untuk menyelesaikan patroli.'],
-  ['BONUS — KEJAR KOMET GF-1', 'Opsional: dekati Komet GF-1 periodik dan bertahan 1,5 detik. Tekan X untuk warp ke komet.'],
-  ['SEMUA MISI SELESAI', 'Patroli tata surya tuntas. Terbang bebas — kumpulkan probe yang tersisa.'],
+  ['MISI 1: PATROLI STASIUN GARUDA', 'Merapat ke Stasiun Garuda di orbit Bumi. Hampir sampai = bahan bakar & hull terisi otomatis.'],
+  ['MISI 2: TERBANG BULAN', 'Terbang mendekati Bulan sampai jaraknya < 45.000 km dari pusat. Jarak Bumi→Bulan 384.400 km: warp (X) sangat membantu.'],
+  ['MISI 3: GERBANG SABUK ASTEROID', 'Lewati 3 gerbang hijau di sabuk utama (2,7 SA). Tekan X untuk warp ke gerbang aktif.'],
+  ['MISI 4: SELFI DI CINCIN SATURNUS', 'Masuk ke bidang cincin Saturnus dan tahan posisi 2,5 detik untuk memindai cincin (termasuk Divisi Cassini).'],
+  ['MISI 5: PULANG KE BUMI', 'Kembali ke Bumi dan tahan posisi dekat Bumi selama 2 detik untuk menyelesaikan patroli.'],
+  ['BONUS: KEJAR KOMET GF-1', 'Opsional: dekati Komet GF-1 periodik dan bertahan 1,5 detik. Tekan X untuk warp ke komet.'],
+  ['SEMUA MISI SELESAI', 'Patroli tata surya tuntas. Terbang bebas: kumpulkan probe yang tersisa.'],
 ];
 
 export class JetGame implements JetApi {
@@ -173,7 +173,7 @@ export class JetGame implements JetApi {
     this.inited = true;
     const ctx = this.ctx;
     this.group = this.buildJetMesh();
-    this.group.scale.setScalar(0.32);
+    this.group.scale.setScalar(0.18);
     this.group.visible = false;
     ctx.worldGroup.add(this.group);
 
@@ -228,10 +228,10 @@ export class JetGame implements JetApi {
         new THREE.OctahedronGeometry(0.55),
         new THREE.MeshStandardMaterial({ color: 0xffc84d, emissive: 0x8a5a00, emissiveIntensity: 0.9, metalness: 0.7, roughness: 0.3 }),
       );
-      m.scale.setScalar(0.14);
+      m.scale.setScalar(0.06);
       ctx.worldGroup.add(m);
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: discTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.85 }));
-      sp.scale.set(1.3, 1.3, 1);
+      sp.scale.set(0.5, 0.5, 1);
       ctx.worldGroup.add(sp);
       this.probes.push({ def, mesh: m, glow: sp, got: false });
     }
@@ -332,8 +332,8 @@ export class JetGame implements JetApi {
     }));
     glow.scale.set(9, 9, 1);
     g.add(glow);
-    // model Polyfork berskala meter; grup diskala ke ~0,7 jari-jari Bumi
-    g.scale.setScalar(0.11);
+    // model Polyfork berskala meter; grup diskala ke ~0,2 jari-jari Bumi
+    g.scale.setScalar(0.03);
     return g;
   }
 
@@ -644,6 +644,7 @@ export class JetGame implements JetApi {
     if (on) {
       this.audioInit();
       this.controller.stopTour();
+      this.controller.exitSurface(false);
       ctx.cameraState.target = null;
       ctx.cameraState.transition = null;
       if (!this.jetPlaced) this.placeJetAtStation();
@@ -654,7 +655,7 @@ export class JetGame implements JetApi {
       document.getElementById('btnJet')?.classList.add('jet-on');
       if (this.group) this.group.visible = this.camMode !== 'cockpit';
       this.missionStarted = true;
-      this.showToast('MODE JET AKTIF — W = thrust · Shift = afterburner · seret mouse = belok · roda = throttle. F = bantuan.', 5600);
+      this.showToast('MODE JET AKTIF: W = thrust · Shift = afterburner · seret mouse = belok · roda = throttle. F = bantuan.', 5600);
       this.beep(440, 0.3, 'sine', 0.1, 880);
     } else {
       this.flying = false;
@@ -665,7 +666,7 @@ export class JetGame implements JetApi {
       document.getElementById('btnJet')?.classList.remove('jet-on');
       if (this.group) this.group.visible = true;
       ctx.cameraState.vel.copy(this.relVel);
-      this.showToast('Mode jet nonaktif. Wahana diparkir — tekan J untuk terbang lagi.', 2600);
+      this.showToast('Mode jet nonaktif. Wahana diparkir: tekan J untuk terbang lagi.', 2600);
     }
   }
 
@@ -673,13 +674,13 @@ export class JetGame implements JetApi {
     this.camMode = this.camMode === 'chase' ? 'cockpit' : 'chase';
     if (this.group) this.group.visible = this.camMode !== 'cockpit';
     this.snapCam = true;
-    this.showToast(this.camMode === 'cockpit' ? 'Kamera kokpit — pandangan dari JF-01' : 'Kamera kejar', 1800);
+    this.showToast(this.camMode === 'cockpit' ? 'Kamera kokpit: pandangan dari JF-01' : 'Kamera kejar', 1800);
   }
 
   private toggleAutopilot(): void {
     if (!this.flying) return;
     this.autopilot = !this.autopilot;
-    this.showToast(this.autopilot ? 'AUTOPILOT aktif — menuju target misi (G untuk mematikan)' : 'Autopilot nonaktif — kendali manual', 2200);
+    this.showToast(this.autopilot ? 'AUTOPILOT aktif: menuju target misi (G untuk mematikan)' : 'Autopilot nonaktif: kendali manual', 2200);
     this.beep(this.autopilot ? 660 : 330, 0.18, 'sine', 0.1);
   }
 
@@ -689,8 +690,8 @@ export class JetGame implements JetApi {
     if (this.missionIndex === 0) { this.stationPos(outPos); return { pos: outPos, label: 'STASIUN GARUDA', kind: 'station', body: null }; }
     if (this.missionIndex === 1) { const m = ctx.findBodyByName('Bulan'); if (m) outPos.copy(m.absPos); return { pos: outPos, label: 'BULAN', kind: 'body', body: m }; }
     if (this.missionIndex === 2) { const gt = this.gates[this.gateIndex]; if (gt) outPos.copy(gt.pos); return { pos: outPos, label: `GERBANG SABUK ${this.gateIndex + 1}/3`, kind: 'gate', body: null }; }
-    if (this.missionIndex === 3) { const s = ctx.findBody('saturn'); if (s) outPos.copy(s.absPos); return { pos: outPos, label: 'SATURNUS — CINCIN', kind: 'saturn', body: s }; }
-    if (this.missionIndex === 4) { const e = ctx.findBody('earth'); if (e) outPos.copy(e.absPos); return { pos: outPos, label: 'BUMI — PULANG', kind: 'earth', body: e }; }
+    if (this.missionIndex === 3) { const s = ctx.findBody('saturn'); if (s) outPos.copy(s.absPos); return { pos: outPos, label: 'SATURNUS: CINCIN', kind: 'saturn', body: s }; }
+    if (this.missionIndex === 4) { const e = ctx.findBody('earth'); if (e) outPos.copy(e.absPos); return { pos: outPos, label: 'BUMI: PULANG', kind: 'earth', body: e }; }
     if (this.missionIndex === 5 && !this.bonusDone) { this.cometPosAbs(outPos); return { pos: outPos, label: 'KOMET GF-1 (BONUS)', kind: 'comet', body: null }; }
     return { pos: outPos, label: '', kind: 'none', body: null };
   }
@@ -715,7 +716,7 @@ export class JetGame implements JetApi {
       }
       this.hud['jetComplete']?.classList.remove('jet-hidden');
     }
-    if (this.missionIndex <= 5) this.showToast(`MISI SELESAI — ${MISSION_TEXT[Math.min(this.missionIndex, 6)][0]}`, 3800);
+    if (this.missionIndex <= 5) this.showToast(`MISI SELESAI: ${MISSION_TEXT[Math.min(this.missionIndex, 6)][0]}`, 3800);
   }
 
   private saveBest(): void {
@@ -765,7 +766,7 @@ export class JetGame implements JetApi {
         this.beep(990, 0.2, 'sine', 0.13);
         this.gateIndex++;
         if (this.gateIndex >= this.gates.length) { this.addScore(500, 'SLALOM SABUK ASTEROID TUNTAS'); this.completeMission(); }
-        else this.showToast('Gerbang berikutnya aktif — tekan X bila jauh', 2600);
+        else this.showToast('Gerbang berikutnya aktif: tekan X bila jauh', 2600);
       }
     } else if (this.missionIndex === 3) {
       const s = this.ctx.findBody('saturn');
@@ -942,7 +943,7 @@ export class JetGame implements JetApi {
     if (!this.flying) return;
     this.warpDestination = body;
     this.warpCooldown = 0;
-    this.showToast(`Tujuan warp: ${body.name.toUpperCase()} — tekan X untuk warp ke sana`, 2400);
+    this.showToast(`Tujuan warp: ${body.name.toUpperCase()}: tekan X untuk warp ke sana`, 2400);
   }
 
   /* ============================ penerbangan ============================ */
@@ -979,7 +980,7 @@ export class JetGame implements JetApi {
     if (keys['ArrowDown']) pitIn -= 1;
     if ((yawIn !== 0 || pitIn !== 0) && this.autopilot) {
       this.autopilot = false;
-      this.showToast('Autopilot dimatikan — kendali manual', 1600);
+      this.showToast('Autopilot dimatikan: kendali manual', 1600);
     }
     this.yaw += yawIn * TURN_YAW * dt * (boosting ? 0.75 : 1);
     this.pitch = clampf(this.pitch + pitIn * TURN_PITCH * dt, -1.45, 1.45);
@@ -1047,7 +1048,7 @@ export class JetGame implements JetApi {
     if (this.camMode === 'cockpit') {
       cs.pos.copy(this.jetPos).addScaledVector(fwd, 0.15).addScaledVector(upL, 0.1);
     } else {
-      _v4.copy(this.jetPos).addScaledVector(fwd, -1.9).addScaledVector(upL, 0.42);
+      _v4.copy(this.jetPos).addScaledVector(fwd, -1.2).addScaledVector(upL, 0.3);
       if (this.snapCam) { cs.pos.copy(_v4); this.snapCam = false; }
       else cs.pos.lerp(_v4, 1 - Math.exp(-dt * 9));
     }
@@ -1085,7 +1086,7 @@ export class JetGame implements JetApi {
             this.shake = Math.min(1, dmg / 14);
             this.sfxHit();
             this.burst(this.jetPos, 22, 1.0, 0.55, 0.15, 0.55, 0.7);
-            this.showToast(`TABRAKAN dengan ${b.name.toUpperCase()} — hull −${Math.round(dmg)}%`, 2400);
+            this.showToast(`TABRAKAN dengan ${b.name.toUpperCase()}: hull −${Math.round(dmg)}%`, 2400);
             this.collideCd = 0.7;
           }
         }
@@ -1098,7 +1099,7 @@ export class JetGame implements JetApi {
       this.placeJetAtStation();
       this.damageFlash = 1;
       this.score = Math.max(0, this.score - 500);
-      this.showToast('HULL HABIS — JF-01 diselamatkan ke Stasiun Garuda (skor −500)', 4200);
+      this.showToast('HULL HABIS: JF-01 diselamatkan ke Stasiun Garuda (skor −500)', 4200);
       this.sfxHit();
     }
   }
@@ -1182,7 +1183,7 @@ export class JetGame implements JetApi {
       pr.mesh.rotation.y += dt * 1.6;
       pr.mesh.rotation.x += dt * 0.7;
       pr.glow.position.copy(_v1);
-      const sc = 1.3 + Math.sin(performance.now() * 0.004 + this.probes.indexOf(pr) * 1.7) * 0.25;
+      const sc = 0.5 + Math.sin(performance.now() * 0.004 + this.probes.indexOf(pr) * 1.7) * 0.1;
       pr.glow.scale.set(sc, sc, 1);
       if (this.flying && this.jetPos.distanceTo(_v1) < 2.4) {
         pr.got = true;
@@ -1365,7 +1366,7 @@ export class JetGame implements JetApi {
       set('jetAnchor', this.anchor.name.toUpperCase() + (this.autopilot ? ' · AUTOPILOT' : ''));
       set('jetAlt', fmtKm(Math.max(0, distC - this.anchor.radiusKm) * RAD_KM));
     }
-    set('jetWarpInfo', this.warpCooldown > 0 ? `Warp pendingin… ${Math.ceil(this.warpCooldown)} dtk` : 'Warp siap — tekan X');
+    set('jetWarpInfo', this.warpCooldown > 0 ? `Warp pendingin… ${Math.ceil(this.warpCooldown)} dtk` : 'Warp siap: tekan X');
     set('jetScore', fmtIntID(this.score));
     set('jetProbes', `${this.probesGot}/10`);
     set('jetTimer', fmtTime(this.missionTime));

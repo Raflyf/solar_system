@@ -1,4 +1,4 @@
-# Solarium v2 — Design System ("Cosmic Editorial")
+# Solarium v2: Design System ("Cosmic Editorial")
 
 Bahasa visual dipinjam dari proyek video-studio pengguna
 (␣compositions/captions-cosmic.html): kartu putih tegas, tinta pekat,
@@ -12,7 +12,7 @@ aksen biru elektrik, tipografi sans 800 yang rapat.
 - Tipografi: Inter/"Segoe UI" system stack, 800–900, tracking −0,02em
   untuk judul; angka tabular untuk data. Inter dipertahankan sebagai
   kontinuitas brand dari video-studio (detector impeccable menandainya
-  sebagai font yang sering dipakai — keputusan sadar demi identitas).
+  sebagai font yang sering dipakai: keputusan sadar demi identitas).
 - Spasi mengikuti grid 8px; panel terang (baca/info) vs panel gelap kaca
   (HUD kokpit, bilah waktu) dipisah tegas per mode.
 

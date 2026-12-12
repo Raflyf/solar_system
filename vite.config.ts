@@ -24,7 +24,7 @@ for (const f of ['earth_day.jpg', 'earth_night.jpg', 'earth_clouds.jpg']) {
 ASSET_MAP['lo_sun.jpg'] = 'assets/hi/sun.jpg';
 ASSET_MAP['sun.jpg'] = 'assets/hi/sun.jpg';
 ASSET_MAP['saturn_ring.png'] = 'assets/hi/saturn_ring.png';
-// milkyway_eso_reproj.jpg adalah panorama ekuator (RA/Dec) — terkalibrasi
+// milkyway_eso_reproj.jpg adalah panorama ekuator (RA/Dec): terkalibrasi
 // empiris di sky.ts: U = 0,5−(RA−266,405)/360, baris-atas = (90−Dec)/180.
 ASSET_MAP['milkyway_eso.jpg'] = 'assets/hi/milkyway_eso_reproj.jpg';
 for (const f of ['neb_gal_lrg.png', 'neb_dif_lrg.png', 'neb_gcl_lrg.png', 'neb_ocl_lrg.png', 'neb_pnb.png']) {

@@ -3,7 +3,7 @@
  * - Tingkat `hi` memakai berkas asli; `lo` memakai versi ringan
  *   (pemetaan nama berkas ditangani vite.config.ts saat dev/build).
  * - Bila berkas gagal dimuat, dipakai tekstur prosedural kanvas
- *   (pita warna sesuai planet) — aplikasi tidak pernah gagal total.
+ *   (pita warna sesuai planet): aplikasi tidak pernah gagal total.
  */
 import * as THREE from 'three';
 import type { TierName } from './state';

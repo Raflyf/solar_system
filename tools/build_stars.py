@@ -2,10 +2,10 @@
 """Bangun data bintang v2 dari katalog lama proyek (HYG v4.1 + Stellarium).
 
 Masukan (repo solarsistem):
-  src/12-stars-data.js          STARS_LABELED + STARS_OTHER
+  data-sources/12-stars-data.js          STARS_LABELED + STARS_OTHER
                                 [nama,bayer,con,mag,x,y,z,r,g,b,spektrum,...]
                                 x,y,z = kartesian ekuatorial J2000 (parsek)
-  src/13-constellations-data.js CONSTELLATIONS (skycultures Stellarium,
+  data-sources/13-constellations-data.js CONSTELLATIONS (skycultures Stellarium,
                                 segmen dinyatakan sebagai indeks larik gabungan)
 
 Keluaran:
@@ -15,11 +15,11 @@ Keluaran:
   v2/public/data/constellations.json {segments, groups:[{con,full,stars}]}
   v2/public/data/stars.meta.json     digest & asal-usul data
 
-Catatan: berkas assets_raw/constellation_lines_hip.txt TIDAK dipakai —
+Catatan: berkas assets_raw/constellation_lines_hip.txt TIDAK dipakai -
 ID di dalamnya tidak cocok dengan kolom hip/id HYG v3.8 (median panjang
 segmennya ~88°), persis alasan proyek lama beralih ke data Stellarium.
 
-Jalankan: python tools/build_stars.py   (dari folder v2/)
+Jalankan: python tools/build_stars.py   (dari root repo)
 """
 import hashlib
 import json
@@ -56,7 +56,7 @@ def extract_js_array(text: str, var_name: str):
             depth -= 1
             if depth == 0:
                 # JS memakai \' di dalam string ber-quote ganda; JSON menolaknya.
-                # JS juga mengizinkan koma ekor (trailing comma) — buang keduanya.
+                # JS juga mengizinkan koma ekor (trailing comma): buang keduanya.
                 import re as _re
                 raw = text[start:i + 1].replace("\\'", "'")
                 raw = _re.sub(r",(\s*[\]}])", r"\1", raw)
@@ -82,12 +82,12 @@ def eq_to_three_unit(x: float, y: float, z: float):
 
 def main() -> None:
     stars_src = extract_js_array(
-        (ROOT / "legacy/src/12-stars-data.js").read_text(encoding="utf-8", errors="ignore"), "STARS_LABELED",
+        (ROOT / "data-sources/12-stars-data.js").read_text(encoding="utf-8", errors="ignore"), "STARS_LABELED",
     ) + extract_js_array(
-        (ROOT / "legacy/src/12-stars-data.js").read_text(encoding="utf-8", errors="ignore"), "STARS_OTHER",
+        (ROOT / "data-sources/12-stars-data.js").read_text(encoding="utf-8", errors="ignore"), "STARS_OTHER",
     )
     constellations = extract_js_array(
-        (ROOT / "legacy/src/13-constellations-data.js").read_text(encoding="utf-8", errors="ignore"), "CONSTELLATIONS",
+        (ROOT / "data-sources/13-constellations-data.js").read_text(encoding="utf-8", errors="ignore"), "CONSTELLATIONS",
     )
     print(f"sumber: {len(stars_src)} bintang katalog lama, {len(constellations)} rasi")
 
@@ -135,7 +135,7 @@ def main() -> None:
         angs.sort()
         median = angs[len(angs) // 2]
         print(f"segmen: {len(segments)} · rasi: {len(groups)} · median sudut segmen {median:.2f}° · maks {angs[-1]:.1f}°")
-        assert median < 20, "median sudut segmen tidak masuk akal — pemetaan indeks salah"
+        assert median < 20, "median sudut segmen tidak masuk akal: pemetaan indeks salah"
 
     OUT.mkdir(parents=True, exist_ok=True)
     stars_bytes = json.dumps(stars, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -146,7 +146,7 @@ def main() -> None:
     meta = {
         "format": "solarium-stars-v2",
         "generatedBy": "v2/tools/build_stars.py",
-        "source": "src/12-stars-data.js (HYG v4.1, labeled+other) + src/13-constellations-data.js (Stellarium skycultures)",
+        "source": "data-sources/12-stars-data.js (HYG v4.1, labeled+other) + data-sources/13-constellations-data.js (Stellarium skycultures)",
         "starCount": len(stars),
         "segmentCount": len(segments),
         "digest": digest,
