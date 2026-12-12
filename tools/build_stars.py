@@ -15,7 +15,7 @@ Keluaran:
   v2/public/data/constellations.json {segments, groups:[{con,full,stars}]}
   v2/public/data/stars.meta.json     digest & asal-usul data
 
-Catatan: berkas assets_raw/constellation_lines_hip.txt TIDAK dipakai -
+Catatan: berkas constellation_lines_hip.txt lama TIDAK dipakai:
 ID di dalamnya tidak cocok dengan kolom hip/id HYG v3.8 (median panjang
 segmennya ~88°), persis alasan proyek lama beralih ke data Stellarium.
 

@@ -534,7 +534,7 @@ export class CameraController {
     }
     if (body?.atmoMesh) body.atmoMesh.visible = true;
     if (ctx.skyFx) {
-      ctx.skyFx.milkyway.opacity = 1;
+      ctx.skyFx.milkyway.uniforms['uOpacity']!.value = 1;
       ctx.skyFx.starMat.uniforms['uOpacity']!.value = 1;
     }
     (ctx.scene.background as THREE.Color)?.set(0x010208);
@@ -740,7 +740,7 @@ export class CameraController {
     const daySky = _daySkyColor(body);
     const dayF = daySky ? smooth(-4, 2, sunAlt) : 0;
     if (ctx.skyFx) {
-      ctx.skyFx.milkyway.opacity = 1 - dayF;
+      ctx.skyFx.milkyway.uniforms['uOpacity']!.value = 1 - dayF;
       ctx.skyFx.starMat.uniforms['uOpacity']!.value = 1 - dayF;
     }
     const bg = ctx.scene.background as THREE.Color;

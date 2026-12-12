@@ -1,6 +1,6 @@
 # Solarium v2 : Tata Surya 1:1, Langit Bima Sakti Nyata, Mode Jet JF-01
 
-Rebuild total dari proyek web lama (versi Three.js polos di `../legacy/`).
+Rebuild total dari proyek web lama (versi Three.js polos, sudah dihapus dari repo).
 Arsitektur baru: **TypeScript + Vite** untuk antarmuka dan game,
 **Rust → WebAssembly** untuk komputasi berat, **Three.js** untuk grafis.
 Hanya data terverifikasi yang diwarisi dari proyek lama: tekstur NASA/USGS,
@@ -92,4 +92,4 @@ probe) agar bisa dimainkan: planet luar pun tetap memerlukan warp.
 ## Deploy
 
 Vercel: `npm run build` → `dist/` (lihat `vercel.json` di root).
-Aplikasi lama tetap tersedia di `legacy/` (tidak dibangun/di-deploy).
+Aplikasi lama sudah dihapus dari repo dan tidak lagi disimpan di riwayat git.

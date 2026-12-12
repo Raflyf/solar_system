@@ -1,7 +1,7 @@
 {
   "format": "solarium-stars-v2",
   "generatedBy": "v2/tools/build_stars.py",
-  "source": "src/12-stars-data.js (HYG v4.1, labeled+other) + src/13-constellations-data.js (Stellarium skycultures)",
+  "source": "data-sources/12-stars-data.js (HYG v4.1, labeled+other) + data-sources/13-constellations-data.js (Stellarium skycultures)",
   "starCount": 21183,
   "segmentCount": 695,
   "digest": "sha256:f7da30a71fbf41d586eb777c19fe663eb61f1b1a6e5aaecccb04b582e535e16b",

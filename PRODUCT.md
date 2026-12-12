@@ -33,4 +33,4 @@ tata surya sebenarnya: bukan kartun: lalu menerbangkannya sebagai game.
   Fallback TypeScript yang setara bila WASM gagal dimuat.
 - Teksur & data lama dipakai ulang sebagai aset terverifikasi
   (NASA/USGS textures, STARS_LABELED/OTHER, skycultures Stellarium);
-  kode lama tidak dipakai: dirangkum sebagai referensi di `legacy/`.
+  kode lama tidak dipakai dan sudah dihapus dari repo.
