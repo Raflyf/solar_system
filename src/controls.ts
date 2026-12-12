@@ -175,7 +175,7 @@ export class CameraController {
       if (this.pointers.size === 2) {
         const pts = [...this.pointers.values()];
         const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-        if (this.pinchDist > 0 && d > 0) this.applyWheel(d / this.pinchDist);
+        if (this.pinchDist > 0 && d > 0) this.applyWheel(this.pinchDist / d);
         this.pinchDist = d;
         this.moved = 999;
         return;
@@ -220,7 +220,8 @@ export class CameraController {
 
     cv.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.applyWheel(Math.exp(-e.deltaY * 0.0013));
+      // faktor <1 saat roda digulung ke depan (deltaY negatif) = mendekat
+      this.applyWheel(Math.exp(e.deltaY * 0.0013));
     }, { passive: false });
 
     document.addEventListener('pointerlockchange', () => {
@@ -289,7 +290,7 @@ export class CameraController {
       return;
     }
     if (ctx.jet?.flying) {
-      ctx.jet.wheel(k);
+      ctx.jet.wheel(1 / k);
       return;
     }
     if (cs.target) {
@@ -305,7 +306,7 @@ export class CameraController {
       cs.followDist = clampf(cs.followDist * k, minD, maxD);
       cs.userZoomed = true;
     } else {
-      cs.baseSpeed = clampf(cs.baseSpeed * k, 0.02, 3000000);
+      cs.baseSpeed = clampf(cs.baseSpeed / k, 0.02, 3000000);
     }
   }
 
@@ -526,6 +527,8 @@ export class CameraController {
     if (s.patch) {
       s.patch.parent?.remove(s.patch);
       s.patch.geometry.dispose();
+      (s.patch.userData['fallbackDay'] as THREE.Texture | undefined)?.dispose();
+      (s.patch.userData['fallbackNight'] as THREE.Texture | undefined)?.dispose();
       (s.patch.material as THREE.Material).dispose();
       s.patch = null;
     }
@@ -547,6 +550,15 @@ export class CameraController {
     if (restoreFocus && body) this.focusBody(body);
   }
 
+  /** Span sudut patch yang dibutuhkan pandangan saat ini (derajat). */
+  private patchSpanDeg(): number {
+    const s = this.surface;
+    const horizonDeg = (Math.acos(1 / (1 + s.altFrac)) * 180) / Math.PI;
+    const footDeg = ((2 * s.altFrac * Math.tan((s.fov * DEG) / 2)) / Math.max(0.25, Math.cos(s.el))) * (180 / Math.PI);
+    const needHorizon = s.el > -0.35;
+    return clampf(Math.max(footDeg * 3, needHorizon ? horizonDeg * 1.2 : 0), 0.08, 34);
+  }
+
   private rebuildPatch(): void {
     const ctx = this.ctx;
     const s = this.surface;
@@ -555,6 +567,8 @@ export class CameraController {
     if (s.patch) {
       s.patch.parent?.remove(s.patch);
       s.patch.geometry.dispose();
+      (s.patch.userData['fallbackDay'] as THREE.Texture | undefined)?.dispose();
+      (s.patch.userData['fallbackNight'] as THREE.Texture | undefined)?.dispose();
       (s.patch.material as THREE.Material).dispose();
       s.patch = null;
     }
@@ -563,18 +577,23 @@ export class CameraController {
     s.patchBody = body;
     s.patchGen++;
     const gen = s.patchGen;
-    // span adaptif mengikuti ketinggian: di permukaan rendah patch kecil
-    // sehingga tekstur tile NASA memenuhi pandangan (tidak dicrop jauh)
-    const spanDeg = clampf((2 * Math.sqrt(2 * s.altFrac) * 180) / Math.PI * 1.6, 0.6, 34);
+    // span adaptif mengikuti ketinggian & arah pandang: canvas 2048px
+    // selalu menutupi tanah yang terlihat dengan detail tile penuh
+    const spanDeg = this.patchSpanDeg();
     s.patchSpan = spanDeg;
     const span = spanDeg * DEG;
-    const R = body.radiusKm * 1.0006;
+    // patch selalu DI BAWAH mata pengamat (fraksi ketinggian 30% dari altFrac)
+    const R = body.radiusKm * (1 + s.altFrac * 0.3);
     const phiC = Math.PI + s.lon * DEG;
     const thetaC = (90 - s.lat) * DEG;
     const thetaStart = Math.max(0.015, thetaC - span / 2);
     const thetaLen = Math.min(span, Math.PI - 0.03 - thetaStart);
     const geo = new THREE.SphereGeometry(R, 150, 110, phiC - span / 2, span, thetaStart, thetaLen);
-    // UV bola-penuh dari posisi lokal (lon0 di +X, membesar ke -Z)
+    // UV lokal 0..1 terhadap span patch (lon0 di +X, membesar ke -Z);
+    // tekstur global difallback lewat klon dengan repeat/offset yang benar.
+    const lonMin = s.lon - spanDeg / 2;
+    const latMinEff = Math.max(-90, s.lat - spanDeg / 2);
+    const latSpanEff = Math.max(0.01, Math.min(90, s.lat + spanDeg / 2) - latMinEff);
     const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
     const uvAttr = geo.getAttribute('uv') as THREE.BufferAttribute;
     const v = new THREE.Vector3();
@@ -584,15 +603,26 @@ export class CameraController {
       let phi = Math.atan2(v.z, -v.x);
       if (phi < 0) phi += Math.PI * 2;
       const lonDeg = (phi * 180) / Math.PI - 180;
-      uvAttr.setXY(i, (lonDeg + 180) / 360, (90 + latDeg) / 180);
+      const dLon = (((lonDeg - lonMin) % 360) + 360) % 360;
+      uvAttr.setXY(i, dLon / spanDeg, (latDeg - latMinEff) / latSpanEff);
     }
     uvAttr.needsUpdate = true;
-    const dayTex = body.material?.uniforms['uDay']?.value as THREE.Texture | undefined;
-    const nightTex = body.material?.uniforms['uNight']?.value as THREE.Texture | undefined;
+    const dayTexRaw = body.material?.uniforms['uDay']?.value as THREE.Texture | undefined;
+    const nightTexRaw = body.material?.uniforms['uNight']?.value as THREE.Texture | undefined;
+    const clonePatchTex = (srcTex: THREE.Texture | undefined): THREE.Texture | null => {
+      if (!srcTex) return null;
+      const c = srcTex.clone();
+      c.repeat.set(spanDeg / 360, latSpanEff / 180);
+      c.offset.set((lonMin + 180) / 360, (latMinEff + 90) / 180);
+      c.needsUpdate = true;
+      return c;
+    };
+    const fallbackDay = clonePatchTex(dayTexRaw);
+    const fallbackNight = body.isEarth ? clonePatchTex(nightTexRaw) : fallbackDay;
     const mat = new THREE.ShaderMaterial({
       uniforms: {
-        uDay: { value: dayTex ?? null },
-        uNight: { value: nightTex ?? dayTex ?? null },
+        uDay: { value: fallbackDay ?? dayTexRaw ?? null },
+        uNight: { value: fallbackNight ?? fallbackDay ?? dayTexRaw ?? null },
         uSunPos: { value: ctx.sunRenderPos },
         uAtmoColor: { value: new THREE.Color(0x000000) },
         uAtmoStrength: { value: 0 },
@@ -607,6 +637,8 @@ export class CameraController {
     });
     const patch = new THREE.Mesh(geo, mat);
     patch.renderOrder = 1;
+    patch.userData['fallbackDay'] = fallbackDay ?? undefined;
+    patch.userData['fallbackNight'] = fallbackNight && fallbackNight !== fallbackDay ? fallbackNight : undefined;
     body.spin.add(patch);
     s.patch = patch;
     // tekstur detail dari tile NASA asli (async; gagal -> tetap peta global)
@@ -680,8 +712,8 @@ export class CameraController {
     const dLatC = Math.abs(s.lat - s.patchLat);
     let dLonC = Math.abs(s.lon - s.patchLon);
     if (dLonC > 180) dLonC = 360 - dLonC;
-    const wantedSpan = clampf((2 * Math.sqrt(2 * s.altFrac) * 180) / Math.PI * 1.6, 0.6, 34);
-    if (!s.patch || s.patchBody !== body || dLatC > Math.max(2, wantedSpan * 0.3) || dLonC > Math.max(2, wantedSpan * 0.3)
+    const wantedSpan = this.patchSpanDeg();
+    if (!s.patch || s.patchBody !== body || dLatC > wantedSpan * 0.3 || dLonC > wantedSpan * 0.3
       || Math.abs(wantedSpan - s.patchSpan) / wantedSpan > 0.3) this.rebuildPatch();
 
     // near plane mengikuti ketinggian agar tanah di bawah tidak terpotong

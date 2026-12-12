@@ -96,7 +96,7 @@
   </div>
   <div class="sb-row"><b id="sbCompass"></b><span id="sbLocalTime"></span><span id="sbSunAlt"></span></div>
   <p class="panel-note">Seret = lihat sekeliling · roda = zoom lensa · WASD = berpindah tempat · Shift = cepat · Esc = keluar.
-  Tekstur detail: tile resmi NASA (GIBS/Trek) bila tersedia, selain itu peta global NASA.</p>
+  Tekstur detail: tile resmi NASA (GIBS/Trek) dan Esri World Imagery (© Esri, Maxar, Earthstar Geographics) bila tersedia, selain itu peta global NASA.</p>
 </div>
 
 <!-- ===================== info langit & HUD ===================== -->
@@ -167,8 +167,11 @@
     <div class="jet-row dim">Ketinggian: <b id="jetAlt">-</b></div>
     <div class="jet-row dim" id="jetWarpInfo">Warp siap (X)</div>
   </div>
-  <div class="jet-panel jet-mission">
-    <div id="jetMissionTitle">MISI 1: PATROLI STASIUN</div>
+  <div class="jet-panel jet-mission" id="jetMissionPanel">
+    <div class="jet-mission-head">
+      <div id="jetMissionTitle">MISI 1: PATROLI STASIUN</div>
+      <button id="jetMissionToggle" title="Ciutkan / bentangkan panel misi">–</button>
+    </div>
     <div id="jetMissionDesc"></div>
     <div class="jet-prog"><i id="jetMissionBar"></i></div>
     <div id="jetMissionDist"></div>

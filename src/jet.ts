@@ -477,6 +477,7 @@ export class JetGame implements JetApi {
     ];
     for (const id of ids) this.hud[id] = document.getElementById(id);
     const on = (id: string, fn: () => void) => document.getElementById(id)?.addEventListener('click', fn);
+    on('jetMissionToggle', () => document.getElementById('jetMissionPanel')?.classList.toggle('jet-mission-mini'));
     on('jetBtnAuto', () => this.toggleAutopilot());
     on('jetBtnWarp', () => this.warpAction());
     on('jetBtnCam', () => this.cycleCamera());
@@ -974,8 +975,10 @@ export class JetGame implements JetApi {
 
     let yawIn = 0;
     let pitIn = 0;
-    if (keys['KeyA'] || keys['ArrowLeft']) yawIn -= 1;
-    if (keys['KeyD'] || keys['ArrowRight']) yawIn += 1;
+    // A = belok kiri (yaw membesar menuju +X yang tampil di kiri layar
+    // saat menghadap +Z), D = belok kanan.
+    if (keys['KeyA'] || keys['ArrowLeft']) yawIn += 1;
+    if (keys['KeyD'] || keys['ArrowRight']) yawIn -= 1;
     if (keys['ArrowUp']) pitIn += 1;
     if (keys['ArrowDown']) pitIn -= 1;
     if ((yawIn !== 0 || pitIn !== 0) && this.autopilot) {
@@ -988,8 +991,9 @@ export class JetGame implements JetApi {
     if (this.dragDx !== 0 || this.dragDy !== 0) {
       this.autopilot = false;
       this.yaw -= this.dragDx * 0.0034;
-      this.pitch = clampf(this.pitch + this.dragDy * 0.0034, -1.45, 1.45);
-      this.bankTarget = clampf(-this.dragDx * 0.012, -1.0, 1.0);
+      // seret ke bawah = hidung turun (selaras kamera bebas/FPS)
+      this.pitch = clampf(this.pitch - this.dragDy * 0.0034, -1.45, 1.45);
+      this.bankTarget = clampf(this.dragDx * 0.012, -1.0, 1.0);
       this.dragDx = 0;
       this.dragDy = 0;
     } else if (yawIn !== 0) {

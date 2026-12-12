@@ -156,7 +156,7 @@ function updateLabels(): void {
     accepted.push({ x: c.x, y: c.y });
     c.el.style.display = 'block';
     c.el.style.transform = `translate(${c.x.toFixed(0)}px,${c.y.toFixed(0)}px) translate(-50%,-170%)`;
-    const txt = `${c.b.name}<small>${fmtKm(c.distKm)}</small>`;
+    const txt = c.distKm < 5e8 ? `${c.b.name}<small>${fmtKm(c.distKm)}</small>` : c.b.name;
     if (c.el.innerHTML !== txt) c.el.innerHTML = txt;
   }
 

@@ -233,7 +233,8 @@ body.jet-active #infoPanel { display: none !important; }
 body.surface-active #bodyPanel,
 body.surface-active #timeBar,
 body.surface-active #hudInfo,
-body.surface-active #skyInfo { display: none !important; }
+body.surface-active #skyInfo,
+body.surface-active #infoPanel { display: none !important; }
 
 /* ---------- bilah waktu ---------- */
 #timeBar {
@@ -362,7 +363,16 @@ body.surface-active #skyInfo { display: none !important; }
   font-size: 12px; line-height: 1.55; letter-spacing: 0.04em;
 }
 .jet-left { left: 14px; top: 124px; width: 252px; }
-.jet-mission { left: 50%; top: 124px; transform: translateX(-50%); width: min(520px, 42vw); text-align: center; }
+.jet-mission { left: 50%; top: 72px; transform: translateX(-50%); width: min(470px, 40vw); text-align: center; padding: 7px 12px; }
+.jet-mission-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#jetMissionToggle {
+  flex: none; width: 24px; height: 24px; border-radius: 50%;
+  background: rgba(12,42,60,.88); color: #bfeaff;
+  border: 1px solid rgba(90,216,255,.45); font-weight: 800; cursor: pointer; line-height: 1;
+  pointer-events: auto;
+}
+.jet-mission-mini #jetMissionDesc,
+.jet-mission-mini .jet-prog { display: none; }
 .jet-right { right: 14px; top: 124px; width: 234px; text-align: right; }
 .jet-title {
   font-weight: 800; font-size: 15px; letter-spacing: 0.10em; color: #8fe9ff;
