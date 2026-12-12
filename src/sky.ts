@@ -133,6 +133,7 @@ export async function buildSky(ctx: Ctx, textures: TextureStore): Promise<SkyBui
       '#include <logdepthbuf_pars_fragment>',
       'uniform sampler2D uMap;',
       'uniform float uBoost;',
+      'uniform float opacity;',
       'varying vec2 vUv;',
       'varying vec3 vLocalDir;',
       'void main() {',
@@ -142,7 +143,7 @@ export async function buildSky(ctx: Ctx, textures: TextureStore): Promise<SkyBui
       // seperti sapuan radial aneh di dekat kutub langit
       '  float lat = abs(asin(clamp(vLocalDir.y, -1.0, 1.0)));',
       '  float poleFade = 1.0 - 0.88 * smoothstep(1.05, 1.45, lat);',
-      '  gl_FragColor = vec4(col * uBoost * poleFade, 1.0);',
+      '  gl_FragColor = vec4(col * uBoost * poleFade, opacity);',
       '  #include <colorspace_fragment>',
       '}',
     ].join('\n'),

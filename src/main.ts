@@ -168,6 +168,7 @@ function updateLabels(): void {
   };
 
   const showStars = ctx.app.starNamesOn && showBodies && !!sky;
+  const daySkyHide = !!controller?.surface.active && controller.surface.sunAltDeg > 2;
   const belowHorizon = (dir: THREE.Vector3): boolean => {
     const sf = controller?.surface;
     if (!sf?.active) return false;
@@ -175,7 +176,7 @@ function updateLabels(): void {
     return Math.asin(clampf(dir.dot(sf.zenith), -1, 1)) < -dip;
   };
   for (const { el, star } of starLabelEls) {
-    if (!showStars) { el.style.display = 'none'; continue; }
+    if (!showStars || daySkyHide) { el.style.display = 'none'; continue; }
     const pt = skyPoint(star.dir);
     if (pt.behind || belowHorizon(star.dir) || insideDisc(pt.x, pt.y)) { el.style.display = 'none'; continue; }
     el.style.display = 'block';
@@ -183,7 +184,7 @@ function updateLabels(): void {
   }
   const showConst = ctx.app.constellationsOn && showBodies && !!sky;
   for (const { el, dir } of constLabelEls) {
-    if (!showConst) { el.style.display = 'none'; continue; }
+    if (!showConst || daySkyHide) { el.style.display = 'none'; continue; }
     const pt = skyPoint(dir);
     if (pt.behind || belowHorizon(dir) || insideDisc(pt.x, pt.y)) { el.style.display = 'none'; continue; }
     el.style.display = 'block';
@@ -307,6 +308,10 @@ function updateBottomHud(dt: number): void {
   const hh = String(date.getUTCHours()).padStart(2, '0');
   const mm = String(date.getUTCMinutes()).padStart(2, '0');
   $('dateLabel').textContent = `${daysId[date.getUTCDay()]}, ${date.getUTCDate()} ${months[date.getUTCMonth()]} ${date.getUTCFullYear()} · ${hh}:${mm} UTC`;
+  const dateEl = $('dateInput') as HTMLInputElement;
+  if (document.activeElement !== dateEl) {
+    dateEl.value = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
+  }
 
   // status kamera
   let mode = 'Terbang bebas';
@@ -497,14 +502,20 @@ const EARTH_PRESETS: [string, number, number][] = [
   ['Gunung Everest', 27.99, 86.93],
 ];
 
+const ALT_MIN = 1e-6;
+const ALT_MAX = 0.5;
+function altToSlider(frac: number): number {
+  return Math.round(((Math.log(frac) - Math.log(ALT_MIN)) / (Math.log(ALT_MAX) - Math.log(ALT_MIN))) * 1000);
+}
+function sliderToAlt(v: number): number {
+  return Math.exp(Math.log(ALT_MIN) + (v / 1000) * (Math.log(ALT_MAX) - Math.log(ALT_MIN)));
+}
+
 function setupSurfaceBarFor(body: RuntimeBody): void {
   $('sbBody').textContent = body.name.toUpperCase();
   ($('sbPresetRow') as HTMLElement).style.display = body.key === 'earth' ? '' : 'none';
-  const altSel = $<HTMLSelectElement>('sbAlt');
-  for (const opt of Array.from(altSel.options)) {
-    const frac = parseFloat(opt.value);
-    opt.textContent = `≈ ${fmtKm(frac * body.radiusKm * RAD_KM)}`;
-  }
+  const altEl = $<HTMLInputElement>('sbAlt');
+  if (controller) altEl.value = String(altToSlider(controller.surface.altFrac));
   const latEl = $<HTMLInputElement>('sbLat');
   const lonEl = $<HTMLInputElement>('sbLon');
   if (controller) {
@@ -520,6 +531,10 @@ function updateSurfaceBar(): void {
   const lonEl = $<HTMLInputElement>('sbLon');
   if (document.activeElement !== latEl) latEl.value = String(s.lat);
   if (document.activeElement !== lonEl) lonEl.value = String(s.lon);
+  const altEl = $<HTMLInputElement>('sbAlt');
+  if (document.activeElement !== altEl) altEl.value = String(altToSlider(s.altFrac));
+  const altKm = s.altFrac * (s.body?.radiusKm ?? 1) * RAD_KM;
+  $('sbAltVal').textContent = altKm < 1 ? `${Math.max(1, Math.round(altKm * 1000))} m` : fmtKm(altKm);
   $('sbLatVal').textContent = `${Math.abs(s.lat).toFixed(1)}° ${s.lat >= 0 ? 'LU' : 'LS'}`;
   $('sbLonVal').textContent = `${Math.abs(s.lon).toFixed(1)}° ${s.lon >= 0 ? 'BT' : 'BB'}`;
   const azDeg = ((s.az * 180) / Math.PI % 360 + 360) % 360;
@@ -556,10 +571,9 @@ function wireSurfaceBarOnce(): void {
   $<HTMLInputElement>('sbLon').addEventListener('input', (e) => {
     if (controller?.surface.active) controller.surface.lon = Number((e.target as HTMLInputElement).value);
   });
-  $<HTMLSelectElement>('sbAlt').addEventListener('change', (e) => {
+  $<HTMLInputElement>('sbAlt').addEventListener('input', (e) => {
     if (controller?.surface.active) {
-      controller.surface.altFrac = Number((e.target as HTMLSelectElement).value);
-      controller.surface.patchLat = 999; // paksa bangun ulang patch pada span baru
+      controller.surface.altFrac = sliderToAlt(Number((e.target as HTMLInputElement).value));
     }
   });
   $('sbExit').addEventListener('click', () => controller?.exitSurface(true));

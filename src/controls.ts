@@ -550,13 +550,15 @@ export class CameraController {
     if (restoreFocus && body) this.focusBody(body);
   }
 
-  /** Span sudut patch yang dibutuhkan pandangan saat ini (derajat). */
+  /** Span sudut patch yang dibutuhkan pandangan saat ini (derajat).
+   * Bergantung ketinggian dan zoom lensa, dengan histeresis 1,8x saat
+   * rebuild agar tekstur tidak berganti hanya karena pitch berubah. */
   private patchSpanDeg(): number {
     const s = this.surface;
     const horizonDeg = (Math.acos(1 / (1 + s.altFrac)) * 180) / Math.PI;
     const footDeg = ((2 * s.altFrac * Math.tan((s.fov * DEG) / 2)) / Math.max(0.25, Math.cos(s.el))) * (180 / Math.PI);
     const needHorizon = s.el > -0.35;
-    return clampf(Math.max(footDeg * 3, needHorizon ? horizonDeg * 1.2 : 0), 0.08, 34);
+    return clampf(Math.max(footDeg * 2.5, needHorizon ? horizonDeg * 1.1 : 0), 0.008, 34);
   }
 
   private rebuildPatch(): void {
@@ -713,8 +715,9 @@ export class CameraController {
     let dLonC = Math.abs(s.lon - s.patchLon);
     if (dLonC > 180) dLonC = 360 - dLonC;
     const wantedSpan = this.patchSpanDeg();
-    if (!s.patch || s.patchBody !== body || dLatC > wantedSpan * 0.3 || dLonC > wantedSpan * 0.3
-      || Math.abs(wantedSpan - s.patchSpan) / wantedSpan > 0.3) this.rebuildPatch();
+    const spanRatio = wantedSpan / Math.max(s.patchSpan, 1e-6);
+    if (!s.patch || s.patchBody !== body || dLatC > wantedSpan * 0.35 || dLonC > wantedSpan * 0.35
+      || spanRatio > 1.8 || spanRatio < 0.55) this.rebuildPatch();
 
     // near plane mengikuti ketinggian agar tanah di bawah tidak terpotong
     const nearWanted = Math.max(1e-6, s.altFrac * body.radiusKm * 0.05);
