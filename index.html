@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#05070d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="format-detection" content="telephone=no">
+<title>Solarium v2: Tata Surya 1:1, Langit Bima Sakti Nyata &amp; Mode Jet JF-01</title>
+<meta name="description" content="Simulasi tata surya skala 1:1 dengan tekstur NASA, ephemeris JPL (inti Rust/WASM), 21 ribu bintang HYG, Bima Sakti terkalibrasi galaktik: plus jet JF-01 yang bisa diterbangkan mengelilingi tata surya.">
+</head>
+<body>
+<div id="app"><canvas id="scene"></canvas></div>
+<div id="labelLayer"></div>
+
+<!-- ===================== bar atas ===================== -->
+<header id="topBar">
+  <div class="brand card-light">
+    <div class="brand-mark">S</div>
+    <div class="brand-text">
+      <h1>SOLARIUM <span>v2</span></h1>
+      <p>Tata surya 1:1 · NASA/JPL · inti Rust/WASM</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <div class="search-wrap">
+      <input id="searchInput" type="text" placeholder="Cari planet, bulan, bintang…" autocomplete="off">
+      <div id="searchResults" class="search-results hidden-light"></div>
+    </div>
+    <button id="btnJet" class="btn btn-accent" title="Mode Jet JF-01 (J)">MODE JET</button>
+    <button id="btnTour" class="btn" title="Tur terpandu otomatis">Tur</button>
+    <button id="btnLabels" class="btn on" title="Label benda (L)">Label</button>
+    <button id="btnOrbits" class="btn on" title="Garis orbit (O)">Orbit</button>
+    <button id="btnConsts" class="btn on" title="Garis &amp; nama rasi bintang">Rasi</button>
+    <button id="btnMilkyway" class="btn on" title="Tampilkan bola langit Bima Sakti">Bima Sakti</button>
+    <button id="btnStarNames" class="btn on" title="Nama bintang terang">Nama Bintang</button>
+    <button id="btnQuality" class="btn" title="Ganti kualitas tekstur">Kualitas: Tinggi</button>
+    <button id="btnHelp" class="btn" title="Bantuan (H menyembunyikan UI)">Bantuan</button>
+    <button id="btnHideUI" class="btn" title="Sembunyikan semua UI (H)">Sembunyikan UI</button>
+  </div>
+</header>
+<button id="btnShowUI" class="btn btn-accent hidden-light">Tampilkan UI</button>
+
+<!-- ===================== daftar benda ===================== -->
+<aside id="bodyPanel" class="card-light">
+  <div class="panel-head">
+    <h2>JELAJAHI</h2>
+    <button id="btnBodyClose" class="mini" title="Tutup">✕</button>
+  </div>
+  <div id="bodyList"></div>
+  <p class="panel-note" id="starCount"></p>
+</aside>
+<button id="btnDrawer" class="btn hidden-light">☰ Jelajahi</button>
+
+<!-- ===================== panel info ===================== -->
+<aside id="infoPanel" class="card-light hidden-light">
+  <div class="info-head">
+    <div>
+      <h2 id="infoName">-</h2>
+      <span id="infoType" class="info-type">-</span>
+    </div>
+    <button id="btnInfoClose" class="mini" title="Tutup">✕</button>
+  </div>
+  <table id="infoTable"></table>
+  <div class="info-btns">
+    <button id="btnFocus" class="btn btn-accent">Fokus</button>
+    <button id="btnMoons" class="btn">Sistem Satelit</button>
+    <button id="btnSurface" class="btn">Berada di Permukaan</button>
+    <button id="btnFree" class="btn">Bebas</button>
+  </div>
+  <p class="panel-note">Data: NASA Planetary Fact Sheet. Klik benda di langit juga berfungsi.</p>
+</aside>
+
+<!-- ===================== bilah permukaan (POV) ===================== -->
+<div id="surfaceBar" class="card-light hidden-light">
+  <div class="panel-head">
+    <h2>PERMUKAAN <span id="sbBody"></span></h2>
+    <button id="sbExit" class="mini" title="Keluar POV (Esc)">✕</button>
+  </div>
+  <div id="sbPresetRow">
+    <label for="sbPreset">Tempat terkenal</label>
+    <select id="sbPreset"></select>
+  </div>
+  <div class="sb-grid">
+    <label>Lintang <input id="sbLat" type="range" min="-85" max="85" step="0.1"></label><span id="sbLatVal"></span>
+    <label>Bujur <input id="sbLon" type="range" min="-180" max="180" step="0.1"></label><span id="sbLonVal"></span>
+    <label>Ketinggian</label><input id="sbAlt" type="range" min="0" max="1000" value="0"><span id="sbAltVal"></span>
+  </div>
+  <div class="sb-row"><b id="sbCompass"></b><span id="sbLocalTime"></span><span id="sbSunAlt"></span></div>
+  <div class="sb-scrub">
+    <label for="sbScrub">Waktu</label>
+    <input id="sbScrub" type="range" min="-1000" max="1000" value="0">
+    <span id="sbScrubLabel">hari ini</span>
+  </div>
+  <p class="panel-note">Seret = lihat sekeliling · roda = zoom lensa · WASD = berpindah tempat · Shift = cepat · Esc = keluar.
+  Tekstur detail: tile resmi NASA (GIBS/Trek) dan Esri World Imagery (© Esri, Maxar, Earthstar Geographics) bila tersedia, selain itu peta global NASA.</p>
+</div>
+
+<!-- ===================== info langit & HUD ===================== -->
+<div id="skyInfo" class="chip"></div>
+<div id="hudInfo" class="chip"></div>
+
+<!-- ===================== bilah waktu ===================== -->
+<div id="timeBar">
+  <button id="btnPause" class="tbtn" title="Jeda / lanjut (P atau Spasi)">❚❚</button>
+  <div class="speed-wrap">
+    <label for="speedSlider">Kecepatan waktu</label>
+    <input id="speedSlider" type="range" min="0" max="1000" value="0">
+    <span id="speedLabel">waktu nyata</span>
+  </div>
+  <div class="date-wrap">
+    <span id="dateLabel">-</span>
+    <input id="dateInput" type="date">
+    <button id="btnGoDate" class="tbtn">Ke Tanggal</button>
+    <button id="btnNow" class="tbtn">Sekarang</button>
+  </div>
+  <div class="scrub-wrap">
+    <label for="timeScrub">Geser waktu</label>
+    <input id="timeScrub" type="range" min="-1000" max="1000" value="0">
+    <span id="scrubLabel">hari ini</span>
+  </div>
+</div>
+
+<!-- ===================== bantuan ===================== -->
+<div id="helpPanel" class="card-light hidden-light">
+  <div class="info-head">
+    <h2>Kontrol</h2>
+    <button id="btnHelpClose" class="mini" title="Tutup">✕</button>
+  </div>
+  <table class="help-table">
+    <tr><td><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></td><td>Terbang maju / kiri / mundur / kanan (mode bebas)</td></tr>
+    <tr><td><kbd>Q</kbd> <kbd>E</kbd></td><td>Turun / naik</td></tr>
+    <tr><td><kbd>Shift</kbd></td><td>Turbo 6× (mode bebas) / afterburner (mode jet)</td></tr>
+    <tr><td>Seret mouse</td><td>Putar pandangan: di mode jet: membelokkan JF-01</td></tr>
+    <tr><td>Roda mouse</td><td>Zoom ke permukaan planet · mode bebas: kecepatan · mode jet: throttle</td></tr>
+    <tr><td>Klik benda</td><td>Fokus &amp; ikuti benda itu · di mode jet: jadikan tujuan warp</td></tr>
+    <tr><td><kbd>J</kbd></td><td><b>Mode Jet JF-01</b>: terbang mengelilingi tata surya (misi, warp, autopilot)</td></tr>
+    <tr><td><kbd>C</kbd> <kbd>G</kbd> <kbd>X</kbd> <kbd>F</kbd> <kbd>N</kbd></td><td>Mode jet: kamera kokpit · autopilot · warp · bantuan terbang · bisu</td></tr>
+    <tr><td><kbd>Spasi</kbd></td><td>Lepas fokus / jeda: di mode jet: rem JF-01</td></tr>
+    <tr><td><kbd>1</kbd>…<kbd>8</kbd> <kbd>0</kbd></td><td>Lompat fokus ke planet ke-1..8 / Matahari</td></tr>
+    <tr><td><kbd>M</kbd></td><td>Tampilkan sistem satelit benda terpilih</td></tr>
+    <tr><td><kbd>L</kbd> <kbd>O</kbd> <kbd>P</kbd></td><td>Label / garis orbit / jeda</td></tr>
+    <tr><td><kbd>T</kbd></td><td>Fokus ke kotak tanggal</td></tr>
+    <tr><td><kbd>H</kbd></td><td>Sembunyikan / tampilkan UI</td></tr>
+    <tr><td>Sentuh</td><td>1 jari seret = putar pandangan · cubit = zoom · ketuk benda = fokus · ketuk 2× = bebas</td></tr>
+  </table>
+  <div class="help-note">
+    Jarak &amp; ukuran benda <b>skala 1:1 nyata</b> (jarak &amp; radius Bumi–Bulan &amp; planet–planet asli),
+    posisi dari ephemeris JPL untuk tanggal sebenarnya. Planet jauh tampak kecil: itu keadaan sebenarnya;
+    penanda berwarna membantu menemukannya dan hilang saat kamera dekat. Posisi dihitung inti
+    <b>Rust/WASM</b> (fallback TypeScript bila WASM tidak tersedia).
+  </div>
+</div>
+
+<!-- ===================== HUD MODE JET ===================== -->
+<div id="jetHud" class="jet-hud jet-hidden">
+  <div class="jet-panel jet-left">
+    <div class="jet-title">JF-01 GARUDA <span id="jetCamLabel">KEJAR</span></div>
+    <div class="jet-row">KECEPATAN <b><span id="jetSpd">0</span> km/s</b></div>
+    <div class="jet-row">THROTTLE <span class="jet-bar"><i id="jetThrBar"></i></span><span id="jetThrVal">55%</span></div>
+    <div class="jet-row">BAHAN BAKAR <span class="jet-bar"><i id="jetFuelBar"></i></span><span id="jetFuelVal">100%</span></div>
+    <div class="jet-row">HULL <span class="jet-bar hull"><i id="jetHullBar"></i></span><span id="jetHullVal">100%</span></div>
+    <div class="jet-row dim">Jangkar: <span id="jetAnchor">-</span></div>
+    <div class="jet-row dim">Ketinggian: <b id="jetAlt">-</b></div>
+    <div class="jet-row dim" id="jetWarpInfo">Warp siap (X)</div>
+  </div>
+  <div class="jet-panel jet-mission" id="jetMissionPanel">
+    <div class="jet-mission-head">
+      <div id="jetMissionTitle">MISI 1: PATROLI STASIUN</div>
+      <button id="jetMissionToggle" title="Ciutkan / bentangkan panel misi">–</button>
+    </div>
+    <div id="jetMissionDesc"></div>
+    <div class="jet-prog"><i id="jetMissionBar"></i></div>
+    <div id="jetMissionDist"></div>
+  </div>
+  <div class="jet-panel jet-right">
+    <div class="jet-row">SKOR <b id="jetScore">0</b></div>
+    <div class="jet-row dim">Probe <span id="jetProbes">0/10</span> · Waktu <span id="jetTimer">00:00</span></div>
+    <div class="jet-btns">
+      <button id="jetBtnAuto" title="Autopilot (G)">AUTOPILOT</button>
+      <button id="jetBtnWarp" title="Warp (X)">WARP</button>
+      <button id="jetBtnCam" title="Kamera kokpit/kejar (C)">KAMERA</button>
+      <button id="jetBtnMouse" title="Mouse steering tanpa tahan klik: pointer lock (V)">MOUSE</button>
+      <button id="jetBtnSound" title="Suara (N)">SUARA</button>
+      <button id="jetBtnHelp" title="Bantuan terbang (F)">?</button>
+      <button id="jetBtnExit" title="Keluar mode jet (J)">KELUAR</button>
+    </div>
+  </div>
+  <div id="jetCrosshair"></div>
+  <div id="jetMarker"><i></i><span id="jetMarkerLabel"></span></div>
+  <canvas id="jetRadar" width="150" height="150"></canvas>
+  <div id="jetToast"></div>
+  <div id="jetHelp" class="jet-help jet-hidden">
+    <div class="jet-help-title">KONTROL TERBANG: JF-01 GARUDA</div>
+    <table>
+      <tr><td><kbd>W</kbd></td><td>Thrust maju (sesuai throttle)</td></tr>
+      <tr><td><kbd>S</kbd> / <kbd>Spasi</kbd></td><td>Rem / mundur pelan</td></tr>
+      <tr><td><kbd>A</kbd><kbd>D</kbd> / <kbd>←</kbd><kbd>→</kbd></td><td>Belok kiri / kanan (bank)</td></tr>
+      <tr><td><kbd>↑</kbd><kbd>↓</kbd> / seret mouse</td><td>Pitch &amp; belok mengikuti drag</td></tr>
+      <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>Geser turun / naik (strafe)</td></tr>
+      <tr><td><kbd>Shift</kbd></td><td>Afterburner (boros bahan bakar)</td></tr>
+      <tr><td>Roda mouse</td><td>Throttle naik / turun</td></tr>
+      <tr><td><kbd>G</kbd></td><td>Autopilot menuju target misi</td></tr>
+      <tr><td><kbd>X</kbd></td><td>Warp ke target misi / benda terpilih (biaya 12 bahan bakar)</td></tr>
+      <tr><td><kbd>C</kbd></td><td>Kamera kejar ⇄ kokpit</td></tr>
+      <tr><td><kbd>V</kbd> / tombol MOUSE</td><td>Mouse steering (pointer lock): gerakkan mouse tanpa menahan klik · Esc keluar</td></tr>
+      <tr><td><kbd>J</kbd></td><td>Masuk / keluar mode jet</td></tr>
+      <tr><td><kbd>N</kbd></td><td>Bisukan suara</td></tr>
+    </table>
+    <div class="jet-help-note">Klik planet di langit = jadikan tujuan warp (X). Dekati stasiun / planet untuk isi ulang bahan bakar (panel surya). Misi: Stasiun Garuda → Bulan → 3 gerbang sabuk asteroid → cincin Saturnus → pulang ke Bumi. Kumpulkan probe emas (+250) di sepanjang jalan.</div>
+  </div>
+  <div id="jetComplete" class="jet-help jet-hidden">
+    <div class="jet-help-title">MISI SELESAI: PATROLI TATA SURYA TUNTAS</div>
+    <div id="jetCompleteStats"></div>
+    <div class="jet-btns"><button id="jetBtnAgain">ULANGI MISI</button><button id="jetBtnFree">TERBANG BEBAS</button></div>
+    <div class="jet-help-note">Bonus masih bisa dikejar: dekati Komet GF-1. Tekan X untuk warp ke komet.</div>
+  </div>
+</div>
+<div id="jetDamage"></div>
+<div id="jetFlash"></div>
+
+<!-- ===================== pemuatan ===================== -->
+<div id="loader">
+  <div class="loader-card">
+    <div class="brand-mark big">S</div>
+    <h1>SOLARIUM <span>v2</span></h1>
+    <p id="loaderTask">Menyiapkan…</p>
+    <div class="loader-bar"><i id="loaderFill"></i></div>
+    <p class="loader-meta"><span id="loaderPct">0%</span> · inti Rust/WASM + tekstur NASA</p>
+    <p class="loader-hint"><kbd>W A S D</kbd> terbang · seret untuk melihat · klik planet untuk fokus · <kbd>J</kbd> mode jet</p>
+  </div>
+</div>
+<div id="errorBox" class="card-light hidden-light">
+  <h2>Terjadi kesalahan</h2>
+  <p id="errorMsg"></p>
+  <p class="panel-note">Coba muat ulang halaman. Aplikasi membutuhkan WebGL2 dan koneksi ke folder <code>assets/</code>.</p>
+</div>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

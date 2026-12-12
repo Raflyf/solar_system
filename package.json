@@ -1,0 +1,22 @@
+{
+  "name": "solarium-v2",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Solarium v2: tata surya 1:1 TypeScript/Vite dengan langit Bima Sakti nyata, katalog HYG, dan mode jet JF-01",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.180.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.0.0"
+  }
+}
