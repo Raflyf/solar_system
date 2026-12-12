@@ -1,5 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "npm install",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
   "cleanUrls": true,
   "trailingSlash": false,
   "headers": [
@@ -10,7 +14,13 @@
       ]
     },
     {
-      "source": "/src/(.*)",
+      "source": "/assets/(.*).jpg",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/assets/(.*).png",
       "headers": [
         { "key": "Cache-Control", "value": "public, max-age=3600" }
       ]

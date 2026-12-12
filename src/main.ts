@@ -1,0 +1,753 @@
+/**
+ * Solarium v2 — titik masuk.
+ *
+ * Urutan boot: renderer → inti Rust/WASM (fallback TS) → langit Bima Sakti
+ * + katalog HYG → planet/bulan/sabuk → UI → kontrol → mode jet → loop.
+ * Loop memakai floating origin yang sama seperti versi lama:
+ *   computePositions → controller.update (jet di dalamnya) → jet.frame →
+ *   label/HUD → render.
+ */
+import * as THREE from 'three';
+import { createCtxShell, clampf, dirFromAngles, type Ctx, type RuntimeBody } from './state';
+import {
+  AU_KM, DEG, J2000_JD, PLANETS, RAD_KM, daysNow, dateToJd, fmtDec, fmtIntID, fmtKm, fmtRA,
+  jdToDate, threeDirToRadec, dirToGalactic, galacticBasis,
+} from './astro';
+import { loadCore } from './wasm';
+import { TextureStore } from './textures';
+import { buildSky, type SkyBuild, type StarRecord } from './sky';
+import { buildPlanets, computePositions, type PlanetsBuild } from './planets';
+import { CameraController } from './controls';
+import { JetGame } from './jet';
+import './style.css';
+
+function $<T extends HTMLElement = HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`elemen #${id} tidak ditemukan`);
+  return el as T;
+}
+
+const CON_FULL: Record<string, string> = {
+  Ori: 'Orion', UMa: 'Ursa Major', UMi: 'Ursa Minor', Cas: 'Cassiopeia', And: 'Andromeda',
+  Per: 'Perseus', Tau: 'Taurus', Gem: 'Gemini', Cnc: 'Cancer', Leo: 'Leo', Vir: 'Virgo',
+  Boo: 'Boötes', CrB: 'Corona Borealis', Her: 'Hercules', Lyr: 'Lyra', Cyg: 'Cygnus',
+  Aql: 'Aquila', Sco: 'Scorpius', Sag: 'Sagittarius', Cap: 'Capricornus', Aqr: 'Aquarius',
+  Psc: 'Pisces', Ari: 'Aries', Aur: 'Auriga', CMa: 'Canis Major', CMi: 'Canis Minor',
+  Car: 'Carina', Cen: 'Centaurus', Cru: 'Crux', Vel: 'Vela', Pup: 'Puppis', Eri: 'Eridanus',
+  Tau2: 'Taurus',
+};
+function conFull(abbr: string): string {
+  return CON_FULL[abbr] ?? abbr;
+}
+
+const ctx: Ctx = createCtxShell();
+let controller: CameraController | null = null;
+let sky: SkyBuild | null = null;
+let planetsBuild: PlanetsBuild | null = null;
+let textures: TextureStore | null = null;
+let currentInfoBody: RuntimeBody | null = null;
+let currentInfoStar: StarRecord | null = null;
+
+const _v = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _fwd = new THREE.Vector3();
+
+function setLoading(pct: number, label: string): void {
+  const fill = $<HTMLInputElement>('loaderFill');
+  fill.style.width = `${Math.round(pct)}%`;
+  $('loaderPct').textContent = `${Math.round(pct)}%`;
+  $('loaderTask').textContent = label;
+}
+
+function showError(err: unknown): void {
+  console.error('[solarium] gagal memulai:', err);
+  $('loader').classList.add('done');
+  $('errorMsg').textContent = err instanceof Error ? err.message : String(err);
+  $('errorBox').classList.remove('hidden-light');
+}
+
+/* ============================== label ============================== */
+function buildLabels(): void {
+  const layer = $('labelLayer');
+  for (const b of ctx.bodies) {
+    const el = document.createElement('div');
+    el.className = 'body-label';
+    el.style.display = 'none';
+    layer.appendChild(el);
+    b.labelEl = el;
+  }
+  if (!sky) return;
+  // label bintang terang
+  for (const s of sky.stars) {
+    if (s.mag > 2.4 || !s.name) continue;
+    const el = document.createElement('div');
+    el.className = 'star-label';
+    el.textContent = s.name;
+    el.style.display = 'none';
+    el.dataset['kind'] = 'star';
+    layer.appendChild(el);
+    starLabelEls.push({ el, star: s });
+  }
+  for (const g of sky.groups) {
+    const el = document.createElement('div');
+    el.className = 'const-label';
+    el.textContent = g.full || conFull(g.con);
+    el.style.display = 'none';
+    el.dataset['kind'] = 'const';
+    layer.appendChild(el);
+    constLabelEls.push({ el, dir: g.centroid });
+  }
+}
+const starLabelEls: { el: HTMLDivElement; star: StarRecord }[] = [];
+const constLabelEls: { el: HTMLDivElement; dir: THREE.Vector3 }[] = [];
+
+function projectToScreen(absPos: THREE.Vector3, out: { x: number; y: number; behind: boolean }): void {
+  const cs = ctx.cameraState;
+  ctx.camera.getWorldDirection(_fwd);
+  _v.copy(absPos).sub(cs.pos);
+  const behind = _v.dot(_fwd) <= 0;
+  if (behind) { out.x = -9999; out.y = -9999; out.behind = true; return; }
+  _v.project(ctx.camera);
+  out.x = (_v.x * 0.5 + 0.5) * window.innerWidth;
+  out.y = (-_v.y * 0.5 + 0.5) * window.innerHeight;
+  out.behind = _v.z > 1;
+}
+const _proj = { x: 0, y: 0, behind: false };
+
+function updateLabels(): void {
+  const cs = ctx.cameraState;
+  const showBodies = ctx.app.labelsOn;
+  const H = window.innerHeight;
+  const W = window.innerWidth;
+  const tanHalf = Math.tan((ctx.camera.fov * DEG) / 2);
+  const camFwd = ctx.camera.getWorldDirection(_fwd);
+
+  interface Disc { x: number; y: number; r: number }
+  const discs: Disc[] = [];
+  interface Cand { b: RuntimeBody; el: HTMLDivElement; x: number; y: number; rPx: number; distKm: number }
+  const cands: Cand[] = [];
+
+  for (const b of ctx.bodies) {
+    const el = b.labelEl;
+    if (!el) continue;
+    _v.copy(b.absPos).sub(cs.pos);
+    const dist = _v.length();
+    if (_v.dot(camFwd) <= 0) { el.style.display = 'none'; continue; }
+    _v.project(ctx.camera);
+    const x = (_v.x * 0.5 + 0.5) * W;
+    const y = (-_v.y * 0.5 + 0.5) * H;
+    const rPx = dist > 0 ? (b.radiusKm / dist) * (H / 2) / tanHalf : 0;
+    if (_v.z <= 1 && rPx > 2) discs.push({ x, y, r: rPx });
+    const surfD = dist - b.radiusKm;
+    if (!showBodies || surfD < b.radiusKm * 7 || _v.z > 1 || x < -60 || x > W + 60 || y < -30 || y > H + 30) {
+      el.style.display = 'none';
+      continue;
+    }
+    cands.push({ b, el, x, y, rPx, distKm: dist * RAD_KM });
+  }
+
+  // prioritas: fokus > Matahari > cakram terbesar; label yang tumpang tindih disembunyikan
+  const prio = (b: RuntimeBody) => (b === cs.target ? 0 : b.kind === 'sun' ? 1 : 2);
+  cands.sort((a, c) => prio(a.b) - prio(c.b) || c.rPx - a.rPx);
+  const accepted: { x: number; y: number }[] = [];
+  for (const c of cands) {
+    const overlap = accepted.some((q) => Math.abs(q.x - c.x) < 76 && Math.abs(q.y - c.y) < 24);
+    if (overlap) { c.el.style.display = 'none'; continue; }
+    accepted.push({ x: c.x, y: c.y });
+    c.el.style.display = 'block';
+    c.el.style.transform = `translate(${c.x.toFixed(0)}px,${c.y.toFixed(0)}px) translate(-50%,-170%)`;
+    const txt = `${c.b.name}<small>${fmtKm(c.distKm)}</small>`;
+    if (c.el.innerHTML !== txt) c.el.innerHTML = txt;
+  }
+
+  const insideDisc = (x: number, y: number) => discs.some((d) => Math.hypot(x - d.x, y - d.y) < d.r * 1.05);
+  const skyPoint = (dir: THREE.Vector3): { x: number; y: number; behind: boolean } => {
+    const behind = dir.dot(camFwd) <= 0;
+    _v2.copy(dir).multiplyScalar(830000).project(ctx.camera);
+    return { x: (_v2.x * 0.5 + 0.5) * W, y: (-_v2.y * 0.5 + 0.5) * H, behind };
+  };
+
+  const showStars = ctx.app.starNamesOn && showBodies && !!sky;
+  for (const { el, star } of starLabelEls) {
+    if (!showStars) { el.style.display = 'none'; continue; }
+    const pt = skyPoint(star.dir);
+    if (pt.behind || insideDisc(pt.x, pt.y)) { el.style.display = 'none'; continue; }
+    el.style.display = 'block';
+    el.style.transform = `translate(${pt.x.toFixed(0)}px,${pt.y.toFixed(0)}px) translate(10px,-50%)`;
+  }
+  const showConst = ctx.app.constellationsOn && showBodies && !!sky;
+  for (const { el, dir } of constLabelEls) {
+    if (!showConst) { el.style.display = 'none'; continue; }
+    const pt = skyPoint(dir);
+    if (pt.behind || insideDisc(pt.x, pt.y)) { el.style.display = 'none'; continue; }
+    el.style.display = 'block';
+    el.style.transform = `translate(${pt.x.toFixed(0)}px,${pt.y.toFixed(0)}px) translate(-50%,-50%)`;
+  }
+}
+
+/* ============================== daftar benda & panel info ============================== */
+function buildBodyList(): void {
+  const list = $('bodyList');
+  list.innerHTML = '';
+  const mkItem = (b: RuntimeBody, num?: number, sub = false): HTMLButtonElement => {
+    const btn = document.createElement('button');
+    btn.className = 'body-item' + (sub ? ' sub' : '');
+    btn.dataset['bodyId'] = b.id;
+    const col = new THREE.Color(b.colorHex).getHexString();
+    btn.innerHTML = `<span class="dot" style="background:#${col}"></span><span>${b.name}</span>${num ? `<span class="num">${num}</span>` : ''}`;
+    btn.addEventListener('click', () => controller?.focusBody(b));
+    list.appendChild(btn);
+    return btn;
+  };
+  const mkGroup = (txt: string) => {
+    const d = document.createElement('div');
+    d.className = 'body-group';
+    d.textContent = txt;
+    list.appendChild(d);
+  };
+  const sun = ctx.findBody('sun');
+  if (sun) { mkGroup('BINTANG'); mkItem(sun); }
+  mkGroup('PLANET');
+  PLANETS.forEach((p, i) => {
+    const b = ctx.findBody(p.key);
+    if (!b) return;
+    mkItem(b, i + 1);
+    const moons = ctx.bodies.filter((m) => m.kind === 'moon' && m.host === b);
+    for (const m of moons) mkItem(m, undefined, true);
+  });
+  $('starCount').textContent = sky
+    ? `${fmtIntID(sky.stars.length)} bintang HYG · ${sky.groups.length} rasi. Klik benda di langit juga berfungsi.`
+    : '';
+}
+
+function updateBodyListActive(): void {
+  const targetId = ctx.cameraState.target?.id ?? null;
+  document.querySelectorAll('#bodyList .body-item').forEach((el) => {
+    el.classList.toggle('active', (el as HTMLElement).dataset['bodyId'] === targetId);
+  });
+}
+
+function showInfo(body: RuntimeBody): void {
+  currentInfoBody = body;
+  currentInfoStar = null;
+  $('infoPanel').classList.remove('hidden-light');
+  $('infoName').textContent = body.name;
+  $('infoType').textContent = body.kind === 'sun' ? 'Bintang' : body.kind === 'moon' ? 'Satelit alami' : 'Planet';
+  const table = $('infoTable');
+  table.innerHTML = '';
+  for (const [k, v] of body.info) {
+    const tr = document.createElement('tr');
+    const td1 = document.createElement('td');
+    const td2 = document.createElement('td');
+    td1.textContent = k;
+    td2.textContent = v;
+    tr.append(td1, td2);
+    table.appendChild(tr);
+  }
+  ($('btnMoons') as HTMLButtonElement).style.display = body.kind === 'planet' ? '' : 'none';
+}
+function hideInfo(): void {
+  currentInfoBody = null;
+  currentInfoStar = null;
+  $('infoPanel').classList.add('hidden-light');
+}
+function showStarInfo(star: StarRecord): void {
+  currentInfoStar = star;
+  currentInfoBody = null;
+  $('infoPanel').classList.remove('hidden-light');
+  $('infoName').textContent = star.name || `Bintang ${conFull(star.con)}`;
+  $('infoType').textContent = 'Bintang';
+  const { raDeg, decDeg } = threeDirToRadec(star.dir);
+  const rows: [string, string][] = [
+    ['Magnitudo tampak', star.mag.toFixed(2).replace('.', ',')],
+    ['Spektrum', star.spect || '—'],
+    ['Rasi', star.con ? conFull(star.con) : '—'],
+    ['Asensio rekta (J2000)', fmtRA(raDeg)],
+    ['Deklinasi (J2000)', fmtDec(decDeg)],
+  ];
+  if (star.bayer) rows.splice(2, 0, ['Penunjukan Bayer', star.bayer]);
+  if (star.distPc > 0) {
+    const pcTxt = star.distPc.toLocaleString('id-ID', { maximumFractionDigits: star.distPc < 10 ? 2 : 0 });
+    const lyTxt = (star.distPc * 3.26156).toLocaleString('id-ID', { maximumFractionDigits: star.distPc < 10 ? 1 : 0 });
+    rows.push(['Jarak', `${pcTxt} parsec · ${lyTxt} tahun cahaya`]);
+  }
+  const table = $('infoTable');
+  table.innerHTML = '';
+  for (const [k, v] of rows) {
+    const tr = document.createElement('tr');
+    const td1 = document.createElement('td');
+    const td2 = document.createElement('td');
+    td1.textContent = k;
+    td2.textContent = v;
+    tr.append(td1, td2);
+    table.appendChild(tr);
+  }
+  ($('btnMoons') as HTMLButtonElement).style.display = 'none';
+}
+
+/* ============================== HUD bawah ============================== */
+let hudTick = 0;
+function updateBottomHud(dt: number): void {
+  hudTick += dt;
+  if (hudTick < 0.25) return;
+  hudTick = 0;
+  const cs = ctx.cameraState;
+  const jd = J2000_JD + ctx.app.days;
+  const date = jdToDate(jd);
+  const months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+  const daysId = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  $('dateLabel').textContent = `${daysId[date.getUTCDay()]}, ${date.getUTCDate()} ${months[date.getUTCMonth()]} ${date.getUTCFullYear()} · ${hh}:${mm} UTC`;
+
+  // status kamera
+  let mode = 'Terbang bebas';
+  if (ctx.jet?.flying) mode = 'Mode jet JF-01';
+  else if (cs.target) {
+    const dKm = Math.max(0, (cs.followDist - cs.target.radiusKm) * RAD_KM);
+    mode = `Mengikuti ${cs.target.name} · ketinggian ${fmtKm(dKm)}`;
+  }
+  $('hudInfo').textContent = `${mode} · ${Math.round(ctx.app.fps)} FPS`;
+
+  // info langit: galaksi pada pusat pandangan + bintang terang terdekat + fase Bulan
+  if (sky) {
+    ctx.camera.getWorldDirection(_fwd);
+    const gal = dirToGalactic(_fwd, sky.basis);
+    let starTxt = '';
+    let bestDot = Math.cos(9 * DEG);
+    let bestStar: StarRecord | null = null;
+    for (const s of sky.stars) {
+      if (s.mag > 3 || !s.name || s.name === 'Sol') continue;
+      const dot = s.dir.dot(_fwd);
+      if (dot > bestDot) { bestDot = dot; bestStar = s; }
+    }
+    if (bestStar) starTxt = ` · Terang di pandangan: <b>${bestStar.name}</b> (mag ${bestStar.mag.toFixed(1).replace('.', ',')})`;
+    const earth = ctx.findBody('earth');
+    const moon = ctx.findBodyByName('Bulan');
+    let phaseTxt = '';
+    if (earth && moon) {
+      _v.copy(earth.absPos).sub(moon.absPos).normalize();
+      _v2.set(0, 0, 0).sub(moon.absPos).normalize();
+      const illum = (1 + _v.dot(_v2)) / 2;
+      const pct = Math.round(illum * 100);
+      let name = 'Baru';
+      if (pct > 97) name = 'Purnama';
+      else if (pct > 3 && pct < 47) name = 'Sabit';
+      else if (pct >= 47 && pct <= 53) name = 'Separuh';
+      else if (pct > 53) name = 'Cembung';
+      phaseTxt = ` · Bulan: ${name} ${pct}%`;
+    }
+    $('skyInfo').innerHTML = `Pandangan l=${gal.lDeg.toFixed(0)}° b=${gal.bDeg >= 0 ? '+' : ''}${gal.bDeg.toFixed(0)}° (galaksi)${starTxt}${phaseTxt}`;
+  }
+}
+
+/* ============================== pencarian ============================== */
+function wireSearch(): void {
+  const input = $<HTMLInputElement>('searchInput');
+  const box = $('searchResults');
+  const fmtStar = (s: StarRecord) => s.spect || conFull(s.con);
+  input.addEventListener('input', () => {
+    const q = input.value.trim().toLowerCase();
+    box.innerHTML = '';
+    if (q.length < 2) { box.classList.add('hidden-light'); return; }
+    const rows: { name: string; meta: string; act: () => void }[] = [];
+    for (const b of ctx.bodies) {
+      if (b.name.toLowerCase().includes(q)) {
+        rows.push({
+          name: b.name,
+          meta: b.kind === 'planet' ? 'Planet' : b.kind === 'moon' ? 'Satelit' : 'Bintang',
+          act: () => controller?.focusBody(b),
+        });
+      }
+    }
+    if (sky) {
+      for (const s of sky.stars) {
+        if (!s.name || s.mag > 5.5) continue;
+        if (s.name.toLowerCase().includes(q)) {
+          rows.push({
+            name: s.name,
+            meta: `Bintang · mag ${s.mag.toFixed(1).replace('.', ',')} · ${fmtStar(s)}`,
+            act: () => focusStar(s),
+          });
+        }
+        if (rows.length > 14) break;
+      }
+    }
+    rows.slice(0, 12).forEach((r) => {
+      const btn = document.createElement('button');
+      btn.innerHTML = `<span class="sr-name"></span><span class="sr-meta"></span>`;
+      btn.querySelector('.sr-name')!.textContent = r.name;
+      btn.querySelector('.sr-meta')!.textContent = r.meta;
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        box.classList.add('hidden-light');
+        input.value = '';
+        r.act();
+      });
+      box.appendChild(btn);
+    });
+    box.classList.toggle('hidden-light', rows.length === 0);
+  });
+  input.addEventListener('blur', () => setTimeout(() => box.classList.add('hidden-light'), 160));
+}
+
+/* ---- marker seleksi bintang ---- */
+let starMarker: THREE.Sprite | null = null;
+let selectedStar: StarRecord | null = null;
+
+function makeRingTexture(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  g.strokeStyle = 'rgba(255,215,106,0.95)';
+  g.lineWidth = 7;
+  g.shadowColor = 'rgba(255,190,60,0.9)';
+  g.shadowBlur = 12;
+  g.beginPath();
+  g.arc(64, 64, 46, 0, Math.PI * 2);
+  g.stroke();
+  g.fillStyle = 'rgba(255,240,200,0.95)';
+  g.beginPath();
+  g.arc(64, 64, 5, 0, Math.PI * 2);
+  g.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function initStarMarker(): void {
+  starMarker = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: makeRingTexture(), transparent: true, depthWrite: false, toneMapped: false, opacity: 0.95,
+  }));
+  starMarker.visible = false;
+  starMarker.renderOrder = 8;
+  ctx.skyGroup.add(starMarker);
+}
+
+function selectStar(star: StarRecord): void {
+  selectedStar = star;
+  if (starMarker) {
+    starMarker.position.copy(star.dir).multiplyScalar(830000);
+    starMarker.visible = true;
+  }
+  showStarInfo(star);
+}
+
+function updateStarMarker(now: number): void {
+  if (!starMarker || !starMarker.visible) return;
+  const size = (2 * 830000 * Math.tan((ctx.camera.fov * DEG) / 2) * 34) / Math.max(1, window.innerHeight);
+  starMarker.scale.set(size, size, 1);
+  (starMarker.material as THREE.SpriteMaterial).opacity = 0.78 + 0.22 * Math.sin(now * 0.005);
+}
+
+function focusStar(star: StarRecord): void {
+  if (ctx.jet?.flying) {
+    showInfoStarOnly(star);
+    return;
+  }
+  const cs = ctx.cameraState;
+  const yaw = Math.atan2(star.dir.x, star.dir.z);
+  const pitch = Math.asin(clampf(star.dir.y, -1, 1));
+  cs.target = null;
+  controller?.startTransition(cs.pos.clone(), yaw, pitch, 1.2);
+  showStarInfo(star);
+}
+function showInfoStarOnly(star: StarRecord): void {
+  showStarInfo(star);
+}
+
+/* ============================== UI & pintasan ============================== */
+function wireUI(): void {
+  const app = ctx.app;
+  const btnToggle = (id: string, initial: boolean, fn: (on: boolean) => void) => {
+    const el = $(id);
+    let on = initial;
+    el.classList.toggle('on', on);
+    el.addEventListener('click', () => { on = !on; el.classList.toggle('on', on); fn(on); });
+    return () => on;
+  };
+  btnToggle('btnLabels', app.labelsOn, (on) => { app.labelsOn = on; });
+  btnToggle('btnOrbits', app.orbitsOn, (on) => {
+    app.orbitsOn = on;
+    for (const b of ctx.bodies) if (b.orbitLine) b.orbitLine.visible = on;
+  });
+  btnToggle('btnConsts', app.constellationsOn, (on) => {
+    app.constellationsOn = on;
+    if (sky) sky.lines.visible = on;
+  });
+  btnToggle('btnMilkyway', app.milkywayOn, (on) => {
+    app.milkywayOn = on;
+    if (sky) sky.milkyway.visible = on;
+  });
+  btnToggle('btnStarNames', app.starNamesOn, (on) => { app.starNamesOn = on; });
+
+  const qBtn = $('btnQuality');
+  qBtn.addEventListener('click', async () => {
+    if (!planetsBuild || !textures || !sky) return;
+    const next = app.qualityTier === 'hi' ? 'lo' : 'hi';
+    app.qualityTier = next;
+    qBtn.textContent = next === 'hi' ? 'Kualitas: Tinggi' : 'Kualitas: Ringan';
+    await planetsBuild.setQuality(next);
+    const mwFile = 'milkyway_eso.jpg';
+    const tex = await textures.loadSprite(mwFile);
+    tex.wrapS = THREE.RepeatWrapping;
+    const mat = sky.milkyway.material as THREE.MeshBasicMaterial;
+    mat.map = tex;
+    mat.needsUpdate = true;
+    console.info(`[solarium] kualitas tekstur: ${next}`);
+  });
+
+  const tourBtn = $('btnTour');
+  tourBtn.addEventListener('click', () => {
+    if (!controller) return;
+    if (controller.tour.active) controller.stopTour();
+    else controller.startTour();
+  });
+  window.addEventListener('sol-tour', (e) => {
+    tourBtn.classList.toggle('on', (e as CustomEvent<boolean>).detail);
+  });
+
+  $('btnHelp').addEventListener('click', () => $('helpPanel').classList.toggle('hidden-light'));
+  $('btnHelpClose').addEventListener('click', () => $('helpPanel').classList.add('hidden-light'));
+  const setUiHidden = (hidden: boolean) => {
+    document.body.classList.toggle('ui-hidden', hidden);
+    $('btnShowUI').classList.toggle('hidden-light', !hidden);
+  };
+  $('btnHideUI').addEventListener('click', () => setUiHidden(true));
+  $('btnShowUI').addEventListener('click', () => setUiHidden(false));
+
+  const panel = $('bodyPanel');
+  const drawer = $('btnDrawer');
+  const setPanel = (open: boolean) => {
+    panel.style.display = open ? '' : 'none';
+    drawer.classList.toggle('hidden-light', open);
+  };
+  $('btnBodyClose').addEventListener('click', () => setPanel(false));
+  drawer.addEventListener('click', () => setPanel(true));
+  if (window.innerWidth < 760) setPanel(false);
+
+  $('btnInfoClose').addEventListener('click', () => hideInfo());
+  $('btnFocus').addEventListener('click', () => {
+    if (currentInfoBody) controller?.focusBody(currentInfoBody);
+    else if (currentInfoStar) focusStar(currentInfoStar);
+  });
+  $('btnMoons').addEventListener('click', () => {
+    if (currentInfoBody) controller?.viewMoonSystem(currentInfoBody);
+  });
+  $('btnFree').addEventListener('click', () => {
+    controller?.focusBody(null);
+    hideInfo();
+  });
+
+  // waktu
+  const pauseBtn = $('btnPause');
+  const setPaused = (p: boolean) => {
+    app.paused = p;
+    pauseBtn.textContent = p ? '▶' : '❚❚';
+  };
+  pauseBtn.addEventListener('click', () => setPaused(!app.paused));
+  window.__togglePause = () => setPaused(!app.paused);
+  const slider = $<HTMLInputElement>('speedSlider');
+  const applySlider = () => {
+    const v = Number(slider.value) / 1000;
+    app.daysPerSecond = (1 / 86400) * Math.pow(4320000, v);
+    const x = app.daysPerSecond * 86400;
+    $('speedLabel').textContent = v < 0.01 ? 'waktu nyata'
+      : x < 90 ? `${x.toFixed(1).replace('.', ',')}×`
+      : x < 3600 ? `${(x / 60).toFixed(1).replace('.', ',')} mnt/dtk`
+      : x < 86400 ? `${(x / 3600).toFixed(1).replace('.', ',')} jam/dtk`
+      : `${(x / 86400).toFixed(1).replace('.', ',')} hari/dtk`;
+  };
+  slider.addEventListener('input', applySlider);
+  applySlider();
+  $('btnNow').addEventListener('click', () => { ctx.app.days = daysNow(); });
+  const dateInput = $<HTMLInputElement>('dateInput');
+  const nowDate = jdToDate(J2000_JD + daysNow());
+  dateInput.value = nowDate.toISOString().slice(0, 10);
+  $('btnGoDate').addEventListener('click', () => {
+    if (!dateInput.value) return;
+    const jd = dateToJd(new Date(`${dateInput.value}T12:00:00Z`));
+    ctx.app.days = jd - J2000_JD;
+  });
+
+  wireSearch();
+  wireShortcuts(setPaused, setUiHidden);
+}
+
+function wireShortcuts(setPausedUi: (p: boolean) => void, setUiHidden: (h: boolean) => void): void {
+  window.addEventListener('keydown', (e) => {
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    const app = ctx.app;
+    if (e.code === 'KeyL') $('btnLabels').click();
+    else if (e.code === 'KeyO') $('btnOrbits').click();
+    else if (e.code === 'KeyH') setUiHidden(!document.body.classList.contains('ui-hidden'));
+    else if (e.code === 'KeyP') setPausedUi(!app.paused);
+    else if (e.code === 'Space') {
+      if (ctx.jet?.flying) { /* Spasi = rem jet */ }
+      else if (ctx.cameraState.target) controller?.focusBody(null);
+      else setPausedUi(!app.paused);
+    } else if (e.code === 'Digit0' || e.code === 'Numpad0') {
+      const b = ctx.findBody('sun');
+      if (b) controller?.focusBody(b);
+    } else if (e.code === 'KeyM') {
+      const b = ctx.cameraState.target ?? currentInfoBody;
+      if (b && b.kind === 'planet') controller?.viewMoonSystem(b);
+    } else if (e.code === 'KeyT') {
+      const di = $<HTMLInputElement>('dateInput');
+      di.focus();
+      di.select();
+    } else if (/^Digit[1-8]$/.test(e.code)) {
+      const idx = parseInt(e.code.slice(5), 10) - 1;
+      const p = PLANETS[idx];
+      if (p) { const b = ctx.findBody(p.key); if (b) controller?.focusBody(b); }
+    }
+  });
+}
+
+declare global {
+  interface Window {
+    __togglePause?: () => void;
+    __solarium?: { ctx: Ctx; controller: CameraController | null; jet: JetGame | null };
+  }
+}
+
+/* ============================== boot ============================== */
+async function boot(): Promise<void> {
+  const canvas = $<HTMLCanvasElement>('scene');
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    powerPreference: 'high-performance',
+    logarithmicDepthBuffer: true,
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(55, window.innerWidth / Math.max(1, window.innerHeight), 0.0005, 6000000);
+  ctx.renderer = renderer;
+  ctx.scene = scene;
+  ctx.camera = camera;
+  scene.add(ctx.worldGroup);
+  scene.add(ctx.skyGroup);
+  scene.background = new THREE.Color(0x010208);
+
+  const ambient = new THREE.AmbientLight(0x8899bb, 0.85);
+  ctx.worldGroup.add(ambient);
+  const sunPoint = new THREE.PointLight(0xfff4e2, 2.4, 0, 0);
+  ctx.worldGroup.add(sunPoint);
+
+  const params = new URLSearchParams(location.search);
+  ctx.app.qualityTier = params.get('quality') === 'lo' ? 'lo' : 'hi';
+  if (ctx.app.qualityTier === 'lo') $('btnQuality').textContent = 'Kualitas: Ringan';
+
+  textures = new TextureStore();
+  textures.tier = ctx.app.qualityTier;
+  textures.setAnisotropy(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+
+  setLoading(8, 'Memuat inti Rust/WASM…');
+  ctx.core = await loadCore();
+  console.info(`[solarium] inti komputasi: ${ctx.core ? `Rust/WASM v${ctx.core.version}` : 'TypeScript (fallback)'}`);
+
+  setLoading(18, 'Menyusun langit Bima Sakti & bintang HYG…');
+  sky = await buildSky(ctx, textures);
+  ctx.skyStars = sky.stars;
+  initStarMarker();
+
+  setLoading(30, 'Menata planet dengan tekstur NASA…');
+  planetsBuild = await buildPlanets(ctx, textures, (done, total, label) => {
+    setLoading(30 + (done / total) * 52, label);
+  });
+
+  ctx.app.days = daysNow();
+  computePositions(ctx);
+  for (const b of ctx.bodies) b.prevPos.copy(b.absPos);
+
+  setLoading(86, 'Menyusun antarmuka…');
+  buildLabels();
+  buildBodyList();
+
+  controller = new CameraController(ctx, canvas, {
+    onFocus(body) {
+      updateBodyListActive();
+      if (body) {
+        selectedStar = null;
+        if (starMarker) starMarker.visible = false;
+        showInfo(body);
+      } else if (!currentInfoStar) hideInfo();
+    },
+    onStarPick(star) {
+      selectStar(star);
+    },
+    onTourChange(active) {
+      window.dispatchEvent(new CustomEvent('sol-tour', { detail: active }));
+    },
+  });
+  const jet = new JetGame(ctx, controller);
+  ctx.jet = jet;
+  wireUI();
+  window.__solarium = { ctx, controller, jet };
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    updateStarScale();
+  });
+
+  setLoading(100, 'Siap!');
+  ctx.app.ready = true;
+  const loader = $('loader');
+  loader.classList.add('done');
+  setTimeout(() => { loader.style.display = 'none'; }, 700);
+
+  updateStarScale();
+  requestAnimationFrame(loop);
+}
+
+function updateStarScale(): void {
+  if (!sky) return;
+  const h = ctx.renderer.domElement.height || window.innerHeight;
+  sky.starMaterial.uniforms['uScale']!.value = h / (2 * Math.tan((ctx.camera.fov * DEG) / 2));
+}
+
+/* ============================== loop ============================== */
+let last = performance.now();
+let fpsFrames = 0;
+let fpsAcc = 0;
+
+function loop(now: number): void {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
+  last = now;
+  fpsFrames++;
+  fpsAcc += dt;
+  if (fpsAcc > 0.5) { ctx.app.fps = fpsFrames / fpsAcc; fpsFrames = 0; fpsAcc = 0; }
+
+  if (!ctx.app.paused && controller) {
+    ctx.app.days += dt * ctx.app.daysPerSecond * controller.effectiveTimeScale();
+  }
+  computePositions(ctx);
+  controller?.update(dt);
+  ctx.jet?.frame(dt);
+  planetsBuild?.updateSunFx(dt);
+  if (sky && !ctx.jet?.flying) {
+    (sky.starMaterial.uniforms['uTime']!.value as number) += dt;
+  } else if (sky) {
+    (sky.starMaterial.uniforms['uTime']!.value as number) += dt;
+  }
+  updateLabels();
+  updateStarMarker(now);
+  updateBottomHud(dt);
+  ctx.renderer.render(ctx.scene, ctx.camera);
+}
+
+boot().catch(showError);
+
+// jaga dirFromAngles terpakai dari modul state (dipakai controls & jet)
+void dirFromAngles;
+void AU_KM;

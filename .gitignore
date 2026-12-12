@@ -73,3 +73,11 @@ tools/verify_*.js
 tools/validate_*.py
 tools/add_star_names.py
 tools/add_great_red_spot.py
+
+# --- Solarium v2 (TypeScript/Vite di root; legacy/ = versi lama) ---
+node_modules/
+dist/
+.tmp/
+.serena/
+v2/
+rust-core/target/

@@ -1,0 +1,16 @@
+[package]
+name = "solarium-core"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Inti komputasi Solarium v2 (ephemeris JPL + bulan + komet + sabuk asteroid) untuk WebAssembly"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "z"
+panic = "abort"

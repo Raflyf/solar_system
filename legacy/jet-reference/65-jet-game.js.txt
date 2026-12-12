@@ -1,0 +1,1466 @@
+/* =======================================================================
+   MODE JET "JF-01 GARUDA" — permainan terbang di tata surya 1:1
+   -----------------------------------------------------------------------
+   Ditambahkan di atas fondasi lama (Three.js, ephemeris JPL, skala 1:1):
+   pesawat jet yang benar-benar bisa diterbangkan mengelilingi tata surya,
+   lengkap dengan misi berantai, warp antarplanet, autopilot, bahan bakar,
+   hull, probe yang bisa dikumpulkan, stasiun orbit, gerbang sabuk asteroid,
+   radar, suara mesin sintetis, plus dua objek realisme baru: aurora Bumi
+   dan Komet GF-1 periodik.
+
+   SAVING SKALA: posisi semua benda TETAP skala 1:1 lama (1 unit = 1000 km).
+   Yang diperbesar hanya wahana/probe/gerbang buatan manusia agar terlihat
+   dan bisa dimainkan — planet, jarak, periode, dan data panel tidak diubah.
+
+   INTEGRASI (sengaja dibuat tidak invasif):
+   - src/30-controls.js : cabang terbang-bebas digantikan JET_GAME.applyFlight
+     saat mode jet aktif; seret mouse memutar jet (bukan kamera); roda mouse
+     mengatur throttle; focusBody() dialihkan menjadi "tujuan warp".
+   - src/60-main.js     : JET_GAME.frame(dt) dipanggil sesudah applyPositions()
+     (floating origin sudah final untuk frame ini), dan Spasi menjadi rem jet.
+   - Kamera tetap memakai sistem lama: cameraState.pos absolut + rebaseOffset,
+     kamera render selalu di (0,0,0).
+
+   FISIKA TERBANG:
+   - Kecepatan relatif disimpan terpisah dari posisi absolut. Setiap frame
+     jet "mewarisi" kecepatan benda jangkar terdekat (indukan gravitasi
+     terdekat) — inilah yang membuat jet bisa tetap berada di dekat Bumi
+     yang bergerak mengelilingi Matahari, padahal semua posisi absolut 1:1.
+   - Kendali arcade-inersia: thrust di sepanjang arah hadap, damping kecil
+     (terasa seperti pesawat di luar angkasa, tapi tetap bisa dikendalikan),
+     afterburner Shift, rem Spasi/S, strafe Q/E, belok A/D + panah, pitch
+     dari seret mouse / panah atas-bawah.
+   ======================================================================= */
+
+var JET_GAME = (function () {
+  'use strict';
+
+  var V3 = THREE.Vector3;
+  var DEG = Math.PI / 180;
+
+  /* ---------- konstanta penerbangan (unit dunia = 1000 km) ---------- */
+  var CRUISE_VMAX = 85;        /* kecepatan maks normal  (85.000 km/s) */
+  var BOOST_VMAX = 260;        /* kecepatan maks afterburner */
+  var THRUST = 34;             /* akselerasi thrust penuh */
+  var BOOST_MULT = 3.4;
+  var STRAFE_ACC = 22;
+  var TURN_YAW = 1.15;         /* rad/detik */
+  var TURN_PITCH = 0.95;
+  var DAMPING = 0.22;          /* redaman inersia dasar */
+  var BRAKE_DAMPING = 2.4;
+
+  /* ---------- state ---------- */
+  var api = { flying: false };
+  var inited = false;
+  var jetPlaced = false;
+  var group = null;            /* jetGroup */
+  var flameOuter = null, flameInner = null;
+  var navRed = null, navGreen = null;
+  var jetLight = null, sunLight = null;
+
+  var jetPos = new V3();       /* absolut */
+  var relVel = new V3();       /* relatif terhadap benda jangkar */
+  var yaw = 0, pitch = 0, bank = 0, bankTarget = 0;
+  var throttle = 0.55;
+  var camMode = 'chase';       /* chase | cockpit */
+  var snapCam = true;
+  var dragDx = 0, dragDy = 0, wheelK = 1;
+  var fuel = 100, hull = 100;
+  var autopilot = false;
+  var warpCooldown = 0;
+  var warpFlash = 0;
+  var shake = 0;
+  var damageFlash = 0;
+
+  var anchor = null;           /* benda jangkar (bodies[]) */
+  var anchorVel = new V3();    /* kecepatan absolut jangkar (unit/detik render) */
+  var missionStarted = false;
+  var missionTime = 0;
+  var score = 0;
+  var probesGot = 0;
+  var visited = {};            /* bonus lintas dekat per benda */
+  var best = null;
+  try { best = JSON.parse(localStorage.getItem('solarium_best_v1') || 'null'); } catch (e) { best = null; }
+
+  var station = null;          /* {group, ring} */
+  var gates = [];              /* {pos:V3 abs, mesh, passed} */
+  var probes = [];             /* {def, mesh, glow, got} */
+  var comet = null;            /* {group, coma, tail, periJd, AU} */
+  var auroraMat = null;
+  var particles = null;        /* sistem partikel */
+  var hud = {};                 /* elemen DOM */
+  var toastTimer = 0;
+  var emitAcc = 0, contrailAcc = 0;
+
+  var missionIndex = 0;        /* 0 stasiun,1 bulan,2 gerbang,3 saturnus,4 pulang,5 bonus komet,6 selesai */
+  var gateIndex = 0;
+  var scanProgress = 0;
+  var dwellProgress = 0;
+  var bonusDone = false;
+  var completeShown = false;
+
+  /* ---------- vektor temp ---------- */
+  var _v1 = new V3(), _v2 = new V3(), _v3 = new V3(), _v4 = new V3(), _v5 = new V3(), _v6 = new V3();
+  var _q = new THREE.Quaternion();
+  var _e = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function wrapAngle(a) { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; }
+  function fmtInt(n) {
+    var s = String(Math.round(Math.abs(n)));
+    var out = '';
+    while (s.length > 3) { out = '.' + s.slice(-3) + out; s = s.slice(0, -3); }
+    return (n < 0 ? '-' : '') + s + out;
+  }
+  function fmtDistKm(units) {
+    var km = units * 1000;
+    if (km >= 1000000) return (km / 1000000).toFixed(2).replace('.', ',') + ' jt km';
+    return fmtInt(km) + ' km';
+  }
+  function fmtTime(sec) {
+    var m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+  }
+  function yawPitchToward(from, to, out) {
+    _v6.copy(to).sub(from);
+    var len = _v6.length() || 1;
+    out.yaw = Math.atan2(_v6.x, _v6.z);
+    out.pitch = clamp(Math.asin(clamp(_v6.y / len, -1, 1)), -1.45, 1.45);
+    return out;
+  }
+
+  /* =======================================================================
+     BANGUN ASET
+     ======================================================================= */
+  function makeDiscTexture(inner, outer) {
+    var c = document.createElement('canvas'); c.width = c.height = 128;
+    var g = c.getContext('2d');
+    var grad = g.createRadialGradient(64, 64, 2, 64, 64, 64);
+    grad.addColorStop(0, inner);
+    grad.addColorStop(0.35, outer);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(c);
+  }
+
+  function buildJetMesh() {
+    var g = new THREE.Group();
+    g.rotation.order = 'YXZ';
+    var hullMat = new THREE.MeshStandardMaterial({ color: 0x8fa3b8, metalness: 0.65, roughness: 0.35 });
+    var darkMat = new THREE.MeshStandardMaterial({ color: 0x2b3038, metalness: 0.5, roughness: 0.55 });
+    var accentMat = new THREE.MeshStandardMaterial({ color: 0xff7722, metalness: 0.3, roughness: 0.5, emissive: 0x431a00 });
+    var canopyMat = new THREE.MeshStandardMaterial({ color: 0x0a1626, metalness: 0.9, roughness: 0.12, emissive: 0x0a2c4d, emissiveIntensity: 0.5 });
+
+    function mesh(geo, mat, x, y, z, rx, ry, rz) {
+      var m = new THREE.Mesh(geo, mat);
+      m.position.set(x || 0, y || 0, z || 0);
+      m.rotation.set(rx || 0, ry || 0, rz || 0);
+      g.add(m); return m;
+    }
+    /* badan utama (hidung ke +Z, sama seperti arah dirFromAngles) */
+    mesh(new THREE.CylinderGeometry(0.085, 0.115, 0.62, 12), hullMat, 0, 0, -0.05, Math.PI / 2, 0, 0);
+    mesh(new THREE.ConeGeometry(0.085, 0.34, 12), hullMat, 0, 0, 0.43, Math.PI / 2, 0, 0);
+    mesh(new THREE.CylinderGeometry(0.125, 0.105, 0.22, 12), darkMat, 0, 0, -0.44, Math.PI / 2, 0, 0);
+    /* kanopi */
+    var canopy = mesh(new THREE.SphereGeometry(0.1, 16, 12), canopyMat, 0, 0.085, 0.14);
+    canopy.scale.set(0.85, 0.62, 2.3);
+    /* intake samping */
+    mesh(new THREE.BoxGeometry(0.09, 0.11, 0.34), darkMat, 0.13, -0.02, -0.08);
+    mesh(new THREE.BoxGeometry(0.09, 0.11, 0.34), darkMat, -0.13, -0.02, -0.08);
+    /* sayap delta (kotak tersapu) */
+    var wl = mesh(new THREE.BoxGeometry(0.62, 0.018, 0.3), hullMat, 0.36, -0.02, -0.16, 0, -0.38, 0);
+    var wr = mesh(new THREE.BoxGeometry(0.62, 0.018, 0.3), hullMat, -0.36, -0.02, -0.16, 0, 0.38, 0);
+    wl.name = 'wingL'; wr.name = 'wingR';
+    /* aksen ujung sayap (oranye) */
+    mesh(new THREE.BoxGeometry(0.1, 0.022, 0.16), accentMat, 0.62, -0.02, -0.33, 0, -0.38, 0);
+    mesh(new THREE.BoxGeometry(0.1, 0.022, 0.16), accentMat, -0.62, -0.02, -0.33, 0, 0.38, 0);
+    /* stabilisator horizontal */
+    mesh(new THREE.BoxGeometry(0.34, 0.016, 0.16), hullMat, 0.24, 0.01, -0.5, 0, -0.3, 0);
+    mesh(new THREE.BoxGeometry(0.34, 0.016, 0.16), hullMat, -0.24, 0.01, -0.5, 0, 0.3, 0);
+    /* sirip ekor kembar miring */
+    mesh(new THREE.BoxGeometry(0.02, 0.3, 0.24), accentMat, 0.13, 0.17, -0.44, 0, 0, -0.42);
+    mesh(new THREE.BoxGeometry(0.02, 0.3, 0.24), accentMat, -0.13, 0.17, -0.44, 0, 0, 0.42);
+    /* moncong pitot */
+    mesh(new THREE.CylinderGeometry(0.008, 0.012, 0.22, 6), darkMat, 0, 0, 0.68, Math.PI / 2, 0, 0);
+    /* api afterburner: kerucut aditif */
+    var flameMatO = new THREE.MeshBasicMaterial({ color: 0xff8a2a, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    var flameMatB = new THREE.MeshBasicMaterial({ color: 0xa8ccff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    flameOuter = mesh(new THREE.ConeGeometry(0.13, 0.9, 18, 1, true), flameMatO, 0, 0, -0.95, -Math.PI / 2, 0, 0);
+    flameInner = mesh(new THREE.ConeGeometry(0.07, 0.55, 14, 1, true), flameMatB, 0, 0, -0.8, -Math.PI / 2, 0, 0);
+    flameOuter.renderOrder = 8; flameInner.renderOrder = 9;
+    /* cahaya mesin */
+    var pl = new THREE.PointLight(0xff9a3c, 1.4, 0, 0);
+    pl.position.set(0, 0, -0.7); g.add(pl); jetLight = pl;
+    /* lampu navigasi */
+    var navMatR = new THREE.MeshBasicMaterial({ color: 0xff2a2a });
+    var navMatG = new THREE.MeshBasicMaterial({ color: 0x2aff66 });
+    navRed = mesh(new THREE.SphereGeometry(0.028, 8, 6), navMatR, -0.66, 0, -0.33);
+    navGreen = mesh(new THREE.SphereGeometry(0.028, 8, 6), navMatG, 0.66, 0, -0.33);
+    return g;
+  }
+
+  function buildStationMesh() {
+    var g = new THREE.Group();
+    var white = new THREE.MeshStandardMaterial({ color: 0xd8dde2, metalness: 0.4, roughness: 0.45 });
+    var dark = new THREE.MeshStandardMaterial({ color: 0x3a4149, metalness: 0.5, roughness: 0.5 });
+    var panel = new THREE.MeshStandardMaterial({ color: 0x1c3f8f, metalness: 0.7, roughness: 0.25, emissive: 0x081c4d, emissiveIntensity: 0.6 });
+    function mesh(geo, mat, x, y, z, rx, ry, rz, parent) {
+      var m = new THREE.Mesh(geo, mat);
+      m.position.set(x || 0, y || 0, z || 0); m.rotation.set(rx || 0, ry || 0, rz || 0);
+      (parent || g).add(m); return m;
+    }
+    mesh(new THREE.CylinderGeometry(0.22, 0.22, 1.7, 14), white, 0, 0, 0);
+    mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.5, 14), dark, 0, 0.55, 0);
+    mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.9, 12), white, 0.55, -0.15, 0, 0, 0, Math.PI / 2);
+    mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.9, 12), white, -0.55, -0.15, 0, 0, 0, Math.PI / 2);
+    mesh(new THREE.SphereGeometry(0.3, 16, 12), white, 0, -0.95, 0);
+    var ring = mesh(new THREE.TorusGeometry(0.95, 0.09, 10, 40), dark, 0, 0.15, 0, Math.PI / 2, 0, 0);
+    mesh(new THREE.BoxGeometry(2.6, 0.03, 0.55), panel, 1.65, -0.35, 0);
+    mesh(new THREE.BoxGeometry(2.6, 0.03, 0.55), panel, -1.65, -0.35, 0);
+    mesh(new THREE.BoxGeometry(0.55, 0.03, 1.4), panel, 0, -0.5, 1.1, 0, Math.PI / 2, 0);
+    var beacon = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff4444 }));
+    beacon.position.set(0, 1.15, 0); beacon.name = 'stBeacon'; g.add(beacon);
+    station = { group: g, ring: ring, beacon: beacon };
+    return g;
+  }
+
+  function buildParticles() {
+    var MAX = 700;
+    var geo = new THREE.BufferGeometry();
+    var pos = new Float32Array(MAX * 3);
+    var col = new Float32Array(MAX * 3);
+    for (var i = 0; i < MAX; i++) { pos[i * 3 + 1] = -99999; }
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    var mat = new THREE.PointsMaterial({
+      size: 0.5, map: makeDiscTexture('rgba(255,255,255,1)', 'rgba(255,255,255,0.35)'),
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexColors: true, sizeAttenuation: true,
+    });
+    var points = new THREE.Points(geo, mat);
+    points.frustumCulled = false;
+    points.renderOrder = 7;
+    var pool = [];
+    for (var j = 0; j < MAX; j++) pool.push({ alive: false, pos: new V3(), vel: new V3(), life: 0, maxLife: 1, r: 1, g: 1, b: 1, drag: 0 });
+    return { points: points, geo: geo, pool: pool, cursor: 0 };
+  }
+
+  function spawnParticle(pos, vel, life, r, g, b, drag) {
+    if (!particles) return;
+    var p = particles.pool[particles.cursor];
+    particles.cursor = (particles.cursor + 1) % particles.pool.length;
+    p.alive = true; p.pos.copy(pos); p.vel.copy(vel);
+    p.life = life; p.maxLife = life; p.r = r; p.g = g; p.b = b; p.drag = drag || 0;
+  }
+  function burst(pos, n, r, g, b, speed, life) {
+    for (var i = 0; i < n; i++) {
+      _v5.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(speed * (0.3 + Math.random() * 0.7));
+      spawnParticle(pos, _v5, life * (0.5 + Math.random() * 0.8), r, g, b, 1.2);
+    }
+  }
+
+  /* ---------- aurora Bumi (realisme) ---------- */
+  function buildAurora() {
+    var earth = findBody('earth');
+    if (!earth || !earth.spin) return;
+    var R = earth.radiusKm;
+    auroraMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      uniforms: { uTime: { value: 0 }, uSunDir: { value: new V3(0, 1, 0) } },
+      vertexShader: [
+        '#include <logdepthbuf_pars_vertex>',
+        'varying vec2 vUv;', 'varying vec3 vN;', 'varying vec3 vW;',
+        'void main(){ vUv = uv; vN = normalize(mat3(modelMatrix) * normal);',
+        ' vec4 wp = modelMatrix * vec4(position,1.0); vW = wp.xyz;',
+        ' gl_Position = projectionMatrix * viewMatrix * wp;',
+        ' #include <logdepthbuf_vertex>', '}',
+      ].join('\n'),
+      fragmentShader: [
+        '#include <logdepthbuf_pars_fragment>',
+        'uniform float uTime;', 'uniform vec3 uSunDir;',
+        'varying vec2 vUv;', 'varying vec3 vN;', 'varying vec3 vW;',
+        'float hash(float n){ return fract(sin(n)*43758.5453); }',
+        'void main(){',
+        ' #include <logdepthbuf_fragment>',
+        ' vec3 sunDir = normalize(uSunDir);',
+        ' float night = clamp(0.5 - dot(normalize(vN), sunDir), 0.0, 1.0);',
+        ' float rays = 0.55 + 0.45 * sin(vUv.x*220.0 + sin(vUv.x*40.0 + uTime*0.7)*3.0 + uTime*1.7);',
+        ' float rays2 = 0.6 + 0.4 * sin(vUv.x*61.0 - uTime*1.1);',
+        ' float vertical = smoothstep(0.0, 0.35, vUv.y) * (1.0 - smoothstep(0.55, 1.0, vUv.y));',
+        ' vec3 col = mix(vec3(0.1,1.0,0.45), vec3(0.55,0.2,0.9), smoothstep(0.35,1.0,vUv.y));',
+        ' float a = vertical * rays * rays2 * night * 0.5;',
+        ' gl_FragColor = vec4(col * a * 1.6, a);',
+        '}',
+      ].join('\n'),
+    });
+    var geoN = new THREE.CylinderGeometry(R * 0.34, R * 0.5, R * 0.42, 72, 1, true);
+    var north = new THREE.Mesh(geoN, auroraMat);
+    north.position.set(0, R * 0.86, 0); north.renderOrder = 6;
+    earth.spin.add(north);
+    var south = new THREE.Mesh(geoN, auroraMat);
+    south.position.set(0, -R * 0.86, 0); south.rotation.x = Math.PI; south.renderOrder = 6;
+    earth.spin.add(south);
+  }
+
+  /* ---------- komet GF-1 (periodik, untuk simulasi game) ---------- */
+  var COMET = { aAU: 9.6, e: 0.88, incl: 12 * DEG, node: 58 * DEG, periArg: 111 * DEG, periodDays: 29 * 365.25, periOffsetDays: -2.2 * 365.25 };
+  var cometPeriJd = 0;
+  function cometPosAbs(out) {
+    var jd = 2451545.0 + app.days;
+    var M = ((jd - cometPeriJd) / COMET.periodDays) * Math.PI * 2;
+    M = Math.atan2(Math.sin(M), Math.cos(M));
+    var E = M + COMET.e * Math.sin(M);
+    for (var i = 0; i < 40; i++) {
+      var dE = (E - COMET.e * Math.sin(E) - M) / (1 - COMET.e * Math.cos(E));
+      E -= dE; if (Math.abs(dE) < 1e-10) break;
+    }
+    var xp = COMET.aAU * (Math.cos(E) - COMET.e);
+    var yp = COMET.aAU * Math.sqrt(1 - COMET.e * COMET.e) * Math.sin(E);
+    /* rotasi Rz(node) Rx(incl) Rz(periArg) dalam kerangka ekliptika (x,y,z utara) */
+    var cw = Math.cos(COMET.periArg), sw = Math.sin(COMET.periArg);
+    var x1 = xp * cw - yp * sw, y1 = xp * sw + yp * cw, z1 = 0;
+    var ci = Math.cos(COMET.incl), si = Math.sin(COMET.incl);
+    var y2 = y1 * ci - z1 * si, z2 = y1 * si + z1 * ci, x2 = x1;
+    var cn = Math.cos(COMET.node), sn = Math.sin(COMET.node);
+    var xe = x2 * cn - y2 * sn, ye = x2 * sn + y2 * cn, ze = z2;
+    var k = AU_KM / RAD;
+    /* ekliptika (x,y,z-north) ->Three (x, z, -y) seperti ephemerisPos lama */
+    out.set(xe * k, ze * k, -ye * k);
+    return out;
+  }
+  function cometDistAU() {
+    cometPosAbs(_v1);
+    return _v1.length() / (AU_KM / RAD);
+  }
+  function buildComet() {
+    cometPeriJd = (2451545.0 + app.days) + COMET.periOffsetDays;
+    var g = new THREE.Group();
+    var nucleus = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 9),
+      new THREE.MeshStandardMaterial({ color: 0xbfc8cc, roughness: 0.9, metalness: 0.1, emissive: 0x223038 }));
+    g.add(nucleus);
+    var coma = new THREE.Sprite(new THREE.SpriteMaterial({ map: makeDiscTexture('rgba(190,230,255,0.95)', 'rgba(110,180,255,0.35)'), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    g.add(coma);
+    var tailMat = new THREE.MeshBasicMaterial({ color: 0x9fd4ff, transparent: true, opacity: 0.34, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    var tail = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 20, 1, true), tailMat);
+    tail.renderOrder = 5;
+    var holder = new THREE.Group(); holder.add(tail); g.add(holder);
+    scene.add(g);
+    comet = { group: g, coma: coma, tail: tail, holder: holder };
+  }
+
+  /* =======================================================================
+     HUD (DOM dibangun sendiri — tidak mengubah UI lama sama sekali)
+     ======================================================================= */
+  function buildHUD() {
+    var wrap = document.createElement('div');
+    wrap.id = 'jetHud';
+    wrap.className = 'jet-hud jet-hidden';
+    wrap.innerHTML = ''
+      + '<div class="jet-panel jet-left">'
+      + '  <div class="jet-title">JF-01 GARUDA <span id="jetCamLabel">KEJAR</span></div>'
+      + '  <div class="jet-row">KECEPATAN <b><span id="jetSpd">0</span> km/s</b></div>'
+      + '  <div class="jet-row">THROTTLE <span class="jet-bar"><i id="jetThrBar"></i></span><span id="jetThrVal">55%</span></div>'
+      + '  <div class="jet-row">BAHAN BAKAR <span class="jet-bar"><i id="jetFuelBar"></i></span><span id="jetFuelVal">100%</span></div>'
+      + '  <div class="jet-row">HULL <span class="jet-bar hull"><i id="jetHullBar"></i></span><span id="jetHullVal">100%</span></div>'
+      + '  <div class="jet-row dim">Jangkar: <span id="jetAnchor">—</span> · Ketinggian: <span id="jetAlt">—</span></div>'
+      + '  <div class="jet-row dim" id="jetWarpInfo">Warp siap (X)</div>'
+      + '</div>'
+      + '<div class="jet-panel jet-mission">'
+      + '  <div id="jetMissionTitle">MISI 1 — PATROLI STASIUN</div>'
+      + '  <div id="jetMissionDesc"></div>'
+      + '  <div class="jet-prog"><i id="jetMissionBar"></i></div>'
+      + '  <div id="jetMissionDist"></div>'
+      + '</div>'
+      + '<div class="jet-panel jet-right">'
+      + '  <div class="jet-row">SKOR <b id="jetScore">0</b></div>'
+      + '  <div class="jet-row dim">Probe <span id="jetProbes">0/10</span> · Waktu <span id="jetTimer">00:00</span></div>'
+      + '  <div class="jet-btns">'
+      + '    <button id="jetBtnAuto" title="Autopilot (G)">AUTOPILOT</button>'
+      + '    <button id="jetBtnWarp" title="Warp (X)">WARP</button>'
+      + '    <button id="jetBtnCam" title="Kamera kokpit/kejar (C)">KAMERA</button>'
+      + '    <button id="jetBtnSound" title="Suara (N)">SUARA</button>'
+      + '    <button id="jetBtnHelp" title="Bantuan terbang (F)">?</button>'
+      + '    <button id="jetBtnExit" title="Keluar mode jet (J)">KELUAR</button>'
+      + '  </div>'
+      + '</div>'
+      + '<div id="jetCrosshair"></div>'
+      + '<div id="jetMarker"><i></i><span id="jetMarkerLabel"></span></div>'
+      + '<canvas id="jetRadar" width="150" height="150"></canvas>'
+      + '<div id="jetToast"></div>'
+      + '<div id="jetHelp" class="jet-help jet-hidden">'
+      + '  <div class="jet-help-title">KONTROL TERBANG — JF-01 GARUDA</div>'
+      + '  <table>'
+      + '  <tr><td><kbd>W</kbd></td><td>Thrust maju (sesuai throttle)</td></tr>'
+      + '  <tr><td><kbd>S</kbd> / <kbd>Spasi</kbd></td><td>Rem / mundur pelan</td></tr>'
+      + '  <tr><td><kbd>A</kbd><kbd>D</kbd> / <kbd>←</kbd><kbd>→</kbd></td><td>Belok kiri / kanan (bank)</td></tr>'
+      + '  <tr><td><kbd>↑</kbd><kbd>↓</kbd> / seret mouse</td><td>Pitch &amp; belok mengikuti drag</td></tr>'
+      + '  <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>Geser turun / naik (strafe)</td></tr>'
+      + '  <tr><td><kbd>Shift</kbd></td><td>Afterburner (boros bahan bakar)</td></tr>'
+      + '  <tr><td>Roda mouse</td><td>Throttle naik / turun</td></tr>'
+      + '  <tr><td><kbd>G</kbd></td><td>Autopilot menuju target misi</td></tr>'
+      + '  <tr><td><kbd>X</kbd></td><td>Warp ke target misi / benda yang diklik (biaya 12 bahan bakar)</td></tr>'
+      + '  <tr><td><kbd>C</kbd></td><td>Kamera kejar ⇄ kokpit</td></tr>'
+      + '  <tr><td><kbd>J</kbd></td><td>Masuk / keluar mode jet</td></tr>'
+      + '  <tr><td><kbd>N</kbd></td><td>Bisukan suara</td></tr>'
+      + '  </table>'
+      + '  <div class="jet-help-note">Klik planet di daftar kiri = jadikan tujuan warp. Dekati stasiun / planet untuk isi ulang bahan bakar (panel surya). '
+      + 'Misi: Stasiun Garuda → Bulan → 3 gerbang sabuk asteroid → cincin Saturnus → pulang ke Bumi. Kumpulkan probe emas (+250) di sepanjang jalan.</div>'
+      + '</div>'
+      + '<div id="jetComplete" class="jet-help jet-hidden">'
+      + '  <div class="jet-help-title">MISI SELESAI — PATROLI TATA SURYA TUNTAS</div>'
+      + '  <div id="jetCompleteStats"></div>'
+      + '  <div class="jet-btns"><button id="jetBtnAgain">ULANGI MISI</button><button id="jetBtnFree">TERBANG BEBAS</button></div>'
+      + '  <div class="jet-help-note">Bonus masih bisa dikejar: dekati Komet GF-1. Tekan X untuk warp ke komet.</div>'
+      + '</div>';
+    document.body.appendChild(wrap);
+    ['jetSpd', 'jetThrBar', 'jetThrVal', 'jetFuelBar', 'jetFuelVal', 'jetHullBar', 'jetHullVal', 'jetAnchor', 'jetAlt', 'jetWarpInfo',
+     'jetMissionTitle', 'jetMissionDesc', 'jetMissionBar', 'jetMissionDist', 'jetScore', 'jetProbes', 'jetTimer', 'jetCamLabel',
+     'jetMarker', 'jetMarkerLabel', 'jetToast', 'jetHelp', 'jetComplete', 'jetCompleteStats', 'jetRadar'].forEach(function (id) {
+      hud[id] = document.getElementById(id);
+    });
+    var dmg = document.createElement('div'); dmg.id = 'jetDamage'; document.body.appendChild(dmg); hud.jetDamage = dmg;
+    var fl = document.createElement('div'); fl.id = 'jetFlash'; document.body.appendChild(fl); hud.jetFlash = fl;
+    document.getElementById('jetBtnAuto').addEventListener('click', function () { toggleAutopilot(); });
+    document.getElementById('jetBtnWarp').addEventListener('click', function () { warpAction(); });
+    document.getElementById('jetBtnCam').addEventListener('click', function () { cycleCamera(); });
+    document.getElementById('jetBtnSound').addEventListener('click', function () { toggleMute(); });
+    document.getElementById('jetBtnHelp').addEventListener('click', function () { hud.jetHelp.classList.toggle('jet-hidden'); });
+    document.getElementById('jetBtnExit').addEventListener('click', function () { setFlying(false); });
+    document.getElementById('jetBtnAgain').addEventListener('click', function () { resetGame(); });
+    document.getElementById('jetBtnFree').addEventListener('click', function () { hud.jetComplete.classList.add('jet-hidden'); });
+    var bj = document.getElementById('btnJet');
+    if (bj) bj.addEventListener('click', function () { setFlying(!api.flying); });
+  }
+
+  function showToast(msg, ms) {
+    if (!hud.jetToast) return;
+    hud.jetToast.textContent = msg;
+    hud.jetToast.style.opacity = '1';
+    toastTimer = (ms || 3200) / 1000;
+  }
+
+  /* =======================================================================
+     AUDIO SINTETIS (WebAudio — tanpa berkas suara apa pun)
+     ======================================================================= */
+  var AC = null, engOsc = null, engGain = null, engFilter = null, noiseGain = null, masterGain = null, muted = false;
+  function audioInit() {
+    if (AC) { if (AC.resume) AC.resume(); return; }
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      AC = new Ctx();
+      masterGain = AC.createGain(); masterGain.gain.value = muted ? 0 : 0.9; masterGain.connect(AC.destination);
+      engFilter = AC.createBiquadFilter(); engFilter.type = 'lowpass'; engFilter.frequency.value = 420;
+      engGain = AC.createGain(); engGain.gain.value = 0;
+      engOsc = AC.createOscillator(); engOsc.type = 'sawtooth'; engOsc.frequency.value = 52;
+      engOsc.connect(engGain); engGain.connect(engFilter); engFilter.connect(masterGain);
+      engOsc.start();
+      var len = AC.sampleRate * 2;
+      var buf = AC.createBuffer(1, len, AC.sampleRate);
+      var d = buf.getChannelData(0);
+      for (var i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      var src = AC.createBufferSource(); src.buffer = buf; src.loop = true;
+      noiseGain = AC.createGain(); noiseGain.gain.value = 0;
+      var nf = AC.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 700; nf.Q.value = 0.6;
+      src.connect(nf); nf.connect(noiseGain); noiseGain.connect(masterGain);
+      src.start();
+    } catch (e) { AC = null; }
+  }
+  function beep(freq, dur, type, vol, slideTo, delay) {
+    if (!AC || muted) return;
+    try {
+      var t0 = AC.currentTime + (delay || 0);
+      var o = AC.createOscillator(), g = AC.createGain();
+      o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t0);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
+      g.gain.setValueAtTime(vol || 0.12, t0);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g); g.connect(masterGain); o.start(t0); o.stop(t0 + dur + 0.05);
+    } catch (e) {}
+  }
+  function sfxPickup() { beep(880, 0.14, 'sine', 0.14); beep(1318, 0.22, 'sine', 0.12, null, 0.09); }
+  function sfxWarp() { beep(90, 0.55, 'sawtooth', 0.1, 1400); beep(180, 0.5, 'sine', 0.08, 2200, 0.05); }
+  function sfxHit() { beep(140, 0.25, 'square', 0.16, 45); beep(60, 0.3, 'sine', 0.2, 30); }
+  function sfxMission() { [523, 659, 784, 1046].forEach(function (f, i) { beep(f, 0.32, 'triangle', 0.14, null, i * 0.13); }); }
+  function toggleMute() {
+    muted = !muted;
+    if (masterGain) masterGain.gain.value = muted ? 0 : 0.9;
+    showToast(muted ? 'Suara dimatikan (N)' : 'Suara dinyalakan (N)', 1600);
+  }
+  function audioFrame(boost) {
+    if (!AC || !engGain) return;
+    var t = AC.currentTime;
+    var on = api.flying && !muted;
+    engGain.gain.setTargetAtTime(on ? 0.02 + throttle * 0.045 : 0, t, 0.08);
+    noiseGain.gain.setTargetAtTime(on ? 0.015 + throttle * 0.05 + (boost ? 0.06 : 0) : 0, t, 0.08);
+    engOsc.frequency.setTargetAtTime(48 + throttle * 46 + (boost ? 38 : 0), t, 0.1);
+    engFilter.frequency.setTargetAtTime(380 + throttle * 750 + (boost ? 1300 : 0), t, 0.1);
+  }
+
+  /* =======================================================================
+     INIT
+     ======================================================================= */
+  function stationPos(out) {
+    var earth = findBody('earth');
+    bodyWorldPos(earth, out);
+    var th = 1.3 + app.days * (Math.PI * 2 / 0.0644);
+    var r = earth.radiusKm * 1.45;
+    out.x += Math.cos(th) * r;
+    out.y += Math.sin(th) * r * 0.35;
+    out.z += Math.sin(th) * r * 0.94;
+    return out;
+  }
+  function stationVelDir(out) {
+    var th = 1.3 + app.days * (Math.PI * 2 / 0.0644);
+    out.set(-Math.sin(th), Math.cos(th) * 0.35, Math.cos(th) * 0.94).normalize();
+    return out;
+  }
+
+  function ensureInit() {
+    if (inited) return;
+    inited = true;
+    group = buildJetMesh();
+    group.visible = false;
+    scene.add(group);
+    scene.add(buildStationMesh());
+    buildAurora();
+    buildComet();
+    particles = buildParticles();
+    scene.add(particles.points);
+
+    sunLight = new THREE.DirectionalLight(0xfff2dd, 1.15);
+    scene.add(sunLight);
+    scene.add(sunLight.target);
+
+    /* gerbang sabuk asteroid: 3 cincin mengikuti tangent orbit */
+    var beltAU = 2.7, beltR = (beltAU * AU_KM) / RAD;
+    var gateAngles = [2.20, 2.26, 2.32];
+    for (var gi = 0; gi < 3; gi++) {
+      var a = gateAngles[gi];
+      var gp = new V3(Math.cos(a) * beltR, Math.sin(a) * beltR * 0.06, Math.sin(a) * beltR);
+      var gm = new THREE.Mesh(new THREE.TorusGeometry(5, 0.22, 10, 48),
+        new THREE.MeshBasicMaterial({ color: 0x38ffb0, transparent: true, opacity: 0.85 }));
+      gm.position.copy(gp);
+      gm.lookAt(gp.x - Math.sin(a), gp.y, gp.z + Math.cos(a));
+      scene.add(gm);
+      var glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: makeDiscTexture('rgba(120,255,190,0.9)', 'rgba(40,200,140,0.3)'), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.7 }));
+      glow.scale.set(9, 9, 1); glow.position.copy(gp); scene.add(glow);
+      gates.push({ pos: gp, mesh: gm, glow: glow, passed: false });
+    }
+
+    /* probe data: {anchor: kunci body|null, orbitR (unit), periodDays, phase, fixed:V3} */
+    var probeDefs = [
+      { label: 'Probe Stasiun', anchor: 'earth', orbitR: 14, periodDays: 0.5, phase: 2.0 },
+      { label: 'Probe Bulan', anchor: 'earth', orbitR: 408, periodDays: 27.3, phase: 0.7 },
+      { label: 'Probe Mars', anchor: 'mars', orbitR: 3.2, periodDays: 0.32, phase: 1.0 },
+      { label: 'Probe Sabuk A', anchor: null, fixed: gates[0].pos.clone().add(new V3(60, 6, -80)) },
+      { label: 'Probe Sabuk B', anchor: null, fixed: gates[2].pos.clone().add(new V3(-90, -5, 60)) },
+      { label: 'Probe Europa', anchor: 'jupiter', orbitR: 105, periodDays: 3.55, phase: 0.4 },
+      { label: 'Probe Titan', anchor: 'saturn', orbitR: 192, periodDays: 15.95, phase: 2.2 },
+      { label: 'Probe Cincin', anchor: 'saturn', orbitR: 95, periodDays: 0.94, phase: 4.0 },
+      { label: 'Probe Uranus', anchor: 'uranus', orbitR: 6.5, periodDays: 4.14, phase: 1.4 },
+      { label: 'Probe Neptunus', anchor: 'neptune', orbitR: 18, periodDays: 5.88, phase: 3.1 },
+    ];
+    var discTex = makeDiscTexture('rgba(255,214,110,0.95)', 'rgba(255,170,40,0.35)');
+    probeDefs.forEach(function (def) {
+      var m = new THREE.Mesh(new THREE.OctahedronGeometry(0.55),
+        new THREE.MeshStandardMaterial({ color: 0xffc84d, emissive: 0x8a5a00, emissiveIntensity: 0.9, metalness: 0.7, roughness: 0.3 }));
+      scene.add(m);
+      var sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: discTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.85 }));
+      sp.scale.set(4.5, 4.5, 1); scene.add(sp);
+      probes.push({ def: def, mesh: m, glow: sp, got: false });
+    });
+
+    buildHUD();
+  }
+
+  function probePos(def, out) {
+    if (def.fixed) { out.copy(def.fixed); return out; }
+    var host = findBody(def.anchor);
+    if (!host) { out.set(0, 0, 0); return out; }
+    bodyWorldPos(host, out);
+    var th = def.phase + app.days * (Math.PI * 2 / def.periodDays);
+    out.x += Math.cos(th) * def.orbitR;
+    out.y += Math.sin(th) * def.orbitR * 0.22;
+    out.z += Math.sin(th) * def.orbitR * 0.97;
+    return out;
+  }
+
+  function placeJetAtStation() {
+    stationPos(jetPos);
+    var tan = stationVelDir(_v1);
+    jetPos.addScaledVector(tan, -7);
+    jetPos.y += 2.2;
+    var tgt = stationPos(_v2);
+    var yp = yawPitchToward(jetPos, tgt, {});
+    yaw = yp.yaw; pitch = yp.pitch; bank = 0;
+    relVel.set(0, 0, 0);
+    anchor = findBody('earth');
+    if (anchor) { bodyWorldPos(anchor, _v3); anchorVel.set(0, 0, 0); }
+    jetPlaced = true;
+    snapCam = true;
+  }
+
+  /* =======================================================================
+     MODE ON / OFF
+     ======================================================================= */
+  function setFlying(on) {
+    if (on === undefined) on = !api.flying;
+    ensureInit();
+    if (on) {
+      audioInit();
+      try { if (typeof EARTHVIEW_UI !== 'undefined' && EARTH_VIEW.active) EARTHVIEW_UI.exitPOV(); } catch (e) {}
+      try { if (typeof SURFACE_VIEW !== 'undefined' && SURFACE_VIEW.active && SURFACE_VIEW.exit) SURFACE_VIEW.exit(); } catch (e) {}
+      if (typeof stopTour === 'function') stopTour();
+      cameraState.target = null;
+      cameraState.transition = null;
+      if (!jetPlaced) placeJetAtStation();
+      api.flying = true;
+      snapCam = true;
+      document.body.classList.add('jet-active');
+      hud.jetHudClass = document.getElementById('jetHud');
+      if (hud.jetHudClass) hud.jetHudClass.classList.remove('jet-hidden');
+      group.visible = camMode !== 'cockpit';
+      if (!missionStarted) { missionStarted = true; }
+      showToast('MODE JET AKTIF — W = thrust · Shift = afterburner · seret mouse = belok · roda = throttle. Tekan F untuk bantuan.', 5600);
+      beep(440, 0.3, 'sine', 0.1, 880);
+    } else {
+      api.flying = false;
+      autopilot = false;
+      document.body.classList.remove('jet-active');
+      var el = document.getElementById('jetHud');
+      if (el) el.classList.add('jet-hidden');
+      if (group) group.visible = true;
+      cameraState.vel.copy(relVel);
+      showToast('Mode jet nonaktif. Wahana diparkir — tekan J untuk terbang lagi.', 2600);
+    }
+  }
+  function cycleCamera() {
+    camMode = camMode === 'chase' ? 'cockpit' : 'chase';
+    if (group) group.visible = camMode !== 'cockpit';
+    snapCam = true;
+    showToast(camMode === 'cockpit' ? 'Kamera kokpit — pandangan dari JF-01' : 'Kamera kejar', 1800);
+  }
+  function toggleAutopilot() {
+    if (!api.flying) return;
+    autopilot = !autopilot;
+    showToast(autopilot ? 'AUTOPILOT aktif — menuju target misi (G untuk mematikan)' : 'Autopilot nonaktif — kendali manual', 2200);
+    beep(autopilot ? 660 : 330, 0.18, 'sine', 0.1);
+  }
+  function toggleMutePublic() { audioInit(); toggleMute(); }
+
+  /* =======================================================================
+     TUJUAN / MISI
+     ======================================================================= */
+  function getObjective(outPos) {
+    outPos = outPos || new V3();
+    if (missionIndex === 0) { stationPos(outPos); return { pos: outPos, label: 'STASIUN GARUDA', kind: 'station' }; }
+    if (missionIndex === 1) { var m = findBodyByName('Bulan'); if (m) bodyWorldPos(m, outPos); return { pos: outPos, label: 'BULAN', kind: 'body', body: m }; }
+    if (missionIndex === 2) { var gt = gates[gateIndex]; if (gt) outPos.copy(gt.pos); return { pos: outPos, label: 'GERBANG SABUK ' + (gateIndex + 1) + '/3', kind: 'gate' }; }
+    if (missionIndex === 3) { var s = findBody('saturn'); if (s) bodyWorldPos(s, outPos); return { pos: outPos, label: 'SATURNUS — CINCIN', kind: 'saturn', body: s }; }
+    if (missionIndex === 4) { var e = findBody('earth'); if (e) bodyWorldPos(e, outPos); return { pos: outPos, label: 'BUMI — PULANG', kind: 'earth', body: e }; }
+    if (missionIndex === 5 && !bonusDone) { cometPosAbs(outPos); return { pos: outPos, label: 'KOMET GF-1 (BONUS)', kind: 'comet' }; }
+    return { pos: outPos, label: '', kind: 'none' };
+  }
+  var MISSION_TEXT = [
+    ['MISI 1 — PATROLI STASIUN GARUDA', 'Merapat ke Stasiun Garuda di orbit Bumi. Hampir sampai = bahan bakar & hull terisi otomatis.'],
+    ['MISI 2 — TERBANG BULAN', 'Terbang mendekati Bulan sampai jarak < 7.000 km dari pusatnya. Jarak Bumi→Bulan 384.400 km — mode warp (X) sangat membantu.'],
+    ['MISI 3 — GERBANG SABUK ASTEROID', 'Lewati 3 gerbang hijau di sabuk asteroid utama (2,7 SA). Tekan X untuk warp ke gerbang aktif.'],
+    ['MISI 4 — SELFI DI CINCIN SATURNUS', 'Masuk ke bidang cincin Saturnus dan tahan posisi 2,5 detik untuk memindai cincin (Divisi Cassini!).'],
+    ['MISI 5 — PULANG KE BUMI', 'Kembali ke Bumi dan tahan posisi dekat Bumi selama 2 detik.'],
+    ['BONUS — KEJAR KOMET GF-1', 'Opsional: dekati Komet GF-1 periodik dan bertahan 1,5 detik. Tekan X untuk warp ke komet.'],
+    ['SEMUA MISI SELESAI', 'Patroli tata surya tuntas. Terbang bebas — kumpulkan probe yang tersisa.'],
+  ];
+
+  function addScore(n, why) {
+    score += n;
+    showToast(why + ' +' + fmtInt(n) + '  ·  Skor ' + fmtInt(score), 2400);
+  }
+  function completeMission() {
+    missionIndex++;
+    scanProgress = 0; dwellProgress = 0;
+    sfxMission();
+    if (missionIndex === 5 && !completeShown) {
+      completeShown = true;
+      saveBest();
+      hud.jetCompleteStats.innerHTML = 'Skor akhir <b>' + fmtInt(score) + '</b> · Probe ' + probesGot + '/10 · Waktu misi ' + fmtTime(missionTime)
+        + (best ? '<br>Terbaik: ' + fmtInt(best.score) + ' · ' + fmtTime(best.time) : '');
+      hud.jetComplete.classList.remove('jet-hidden');
+    }
+    if (missionIndex <= 5) showToast('MISI SELESAI — ' + MISSION_TEXT[Math.min(missionIndex, 6)][0], 3800);
+  }
+  function saveBest() {
+    if (!best || score > best.score) {
+      best = { score: score, time: Math.round(missionTime) };
+      try { localStorage.setItem('solarium_best_v1', JSON.stringify(best)); } catch (e) {}
+    }
+  }
+  function resetGame() {
+    missionIndex = 0; gateIndex = 0; scanProgress = 0; dwellProgress = 0;
+    score = 0; probesGot = 0; missionTime = 0; bonusDone = false; completeShown = false;
+    fuel = 100; hull = 100; visited = {};
+    gates.forEach(function (g) { g.passed = false; g.mesh.material.color.set(0x38ffb0); g.mesh.material.opacity = 0.85; g.glow.visible = true; });
+    probes.forEach(function (p) { p.got = false; p.mesh.visible = true; p.glow.visible = true; });
+    if (hud.jetComplete) hud.jetComplete.classList.add('jet-hidden');
+    placeJetAtStation();
+    showToast('Misi diulang dari awal. Semoga beruntung, pilot!', 2600);
+  }
+
+  /* =======================================================================
+     WARP
+     ======================================================================= */
+  var lastWarpIdx = -1;
+  function warpArrive(destPos, facePos, label, arriveDist) {
+    _v1.copy(destPos);
+    if (arriveDist) {
+      _v2.copy(destPos).normalize(); /* arah dari Matahari (di origin) */
+      _v2.y += 0.3; _v2.normalize();
+      _v1.addScaledVector(_v2, arriveDist);
+    }
+    jetPos.copy(_v1);
+    var yp = yawPitchToward(jetPos, facePos, {});
+    yaw = yp.yaw; pitch = yp.pitch; bank = 0;
+    var fwd = dirFromAngles(yaw, pitch);
+    relVel.copy(fwd).multiplyScalar(30);
+    anchor = nearestBodyTo(jetPos);
+    anchorVel.set(0, 0, 0);
+    fuel = Math.max(0, fuel - 12);
+    warpCooldown = 4;
+    warpFlash = 1;
+    snapCam = true;
+    sfxWarp();
+    burst(jetPos, 40, 0.5, 0.8, 1.0, 6, 0.9);
+    showToast('WARP → ' + label + ' (bahan bakar −12)', 2800);
+  }
+  function warpAction() {
+    if (!api.flying) return;
+    ensureInit();
+    if (warpCooldown > 0) { showToast('Warp pendingin… ' + Math.ceil(warpCooldown) + ' dtk lagi', 1400); return; }
+    var obj = getObjective(_v3);
+    var distObj = jetPos.distanceTo(obj.pos);
+    var farThreshold = obj.kind === 'gate' || obj.kind === 'comet' ? 0 : 4000;
+    if (obj.kind !== 'none' && distObj > farThreshold) {
+      if (obj.kind === 'station') {
+        stationVelDir(_v4);
+        _v5.copy(obj.pos).addScaledVector(_v4, -16); _v5.y += 3;
+        jetPos.copy(_v5);
+        var yp1 = yawPitchToward(jetPos, obj.pos, {});
+        yaw = yp1.yaw; pitch = yp1.pitch; bank = 0;
+        relVel.copy(dirFromAngles(yaw, pitch)).multiplyScalar(26);
+        finishWarp('Stasiun Garuda');
+        return;
+      }
+      if (obj.kind === 'gate') {
+        var gt = gates[gateIndex];
+        _v4.set(-Math.sin(2.2), 0.06, Math.cos(2.2)).normalize();
+        _v5.copy(gt.pos).addScaledVector(_v4, -32); _v5.y += 5;
+        jetPos.copy(_v5);
+        var yp2 = yawPitchToward(jetPos, gt.pos, {});
+        yaw = yp2.yaw; pitch = yp2.pitch; bank = 0;
+        relVel.copy(dirFromAngles(yaw, pitch)).multiplyScalar(34);
+        finishWarp('Gerbang Sabuk ' + (gateIndex + 1));
+        return;
+      }
+      if (obj.kind === 'comet') {
+        _v4.copy(obj.pos).normalize();
+        _v5.copy(obj.pos).addScaledVector(_v4, -55); _v5.y += 12;
+        jetPos.copy(_v5);
+        var yp3 = yawPitchToward(jetPos, obj.pos, {});
+        yaw = yp3.yaw; pitch = yp3.pitch; bank = 0;
+        relVel.copy(dirFromAngles(yaw, pitch)).multiplyScalar(30);
+        finishWarp('Komet GF-1');
+        return;
+      }
+      var body = obj.body;
+      var arriveR = body ? Math.max(body.radiusKm * 4.2, body.radiusKm + 8) : 40;
+      warpArrive(obj.pos, obj.pos, obj.label, arriveR);
+      if (body) lastWarpIdx = PLANETS.findIndex(function (p) { return p.key === body.key; });
+      return;
+    }
+    /* sudah dekat target misi: warp ke benda berikutnya searah pandangan */
+    var fwd = dirFromAngles(yaw, pitch);
+    var bestB = null, bestDot = 0.55;
+    for (var i = 0; i < PLANETS.length; i++) {
+      var b = findBody(PLANETS[i].key);
+      if (!b) continue;
+      bodyWorldPos(b, _v4);
+      _v4.sub(jetPos);
+      var d = _v4.length(); if (d < 1) continue;
+      var dot = _v4.normalize().dot(fwd);
+      if (dot > bestDot) { bestDot = dot; bestB = b; }
+    }
+    if (!bestB) {
+      lastWarpIdx = (lastWarpIdx + 1) % PLANETS.length;
+      bestB = findBody(PLANETS[lastWarpIdx].key);
+    } else {
+      lastWarpIdx = PLANETS.findIndex(function (p) { return p.key === bestB.key; });
+    }
+    if (bestB) {
+      bodyWorldPos(bestB, _v4);
+      warpArrive(_v4, _v4, bestB.name.toUpperCase(), Math.max(bestB.radiusKm * 4.2, bestB.radiusKm + 8));
+    }
+  }
+  function finishWarp(label) {
+    fuel = Math.max(0, fuel - 12);
+    warpCooldown = 4; warpFlash = 1; snapCam = true;
+    anchor = nearestBodyTo(jetPos); anchorVel.set(0, 0, 0);
+    sfxWarp();
+    burst(jetPos, 36, 0.5, 0.8, 1.0, 5, 0.9);
+    showToast('WARP → ' + label + ' (bahan bakar −12)', 2800);
+  }
+  var warpDestination = null;
+  function setDestination(body) {
+    if (!api.flying || !body) return;
+    warpDestination = body;
+    showToast('Tujuan warp: ' + body.name.toUpperCase() + ' — tekan X untuk warp ke sana', 2400);
+    /* warp langsung bila X tidak ditekan? Tidak — biar pilot yang memutuskan. */
+    warpCooldown = 0;
+    warpToBodyNow(body);
+  }
+  function warpToBodyNow(body) {
+    if (warpCooldown > 0) return;
+    bodyWorldPos(body, _v4);
+    warpArrive(_v4, _v4, body.name.toUpperCase(), Math.max(body.radiusKm * 4.2, body.radiusKm + 8));
+  }
+
+  function nearestBodyTo(pos) {
+    var bestB = null, bestD = Infinity;
+    for (var i = 0; i < bodies.length; i++) {
+      var b = bodies[i];
+      if (b.type === 'star') continue;
+      bodyWorldPos(b, _v6);
+      var d = _v6.distanceTo(pos) - b.radiusKm;
+      if (d < bestD) { bestD = d; bestB = b; }
+    }
+    return bestB;
+  }
+
+  /* =======================================================================
+     PENERBANGAN — dipanggil dari updateCamera() cabang terbang bebas
+     ======================================================================= */
+  function applyFlight(dt) {
+    dt = Math.min(dt, 0.05);
+    if (wheelK !== 1) {
+      throttle = clamp(throttle * wheelK, 0.1, 1);
+      wheelK = 1;
+    }
+    /* warisi gerak benda jangkar */
+    jetPos.addScaledVector(anchorVel, dt);
+
+    var boosting = (keys.ShiftLeft || keys.ShiftRight || cameraState.boosting) && fuel > 0.5;
+    var limp = fuel <= 0.5;
+
+    /* --- autopilot --- */
+    if (autopilot && api.flying) {
+      var obj = getObjective(_v3);
+      if (obj.kind !== 'none') {
+        var yp = yawPitchToward(jetPos, obj.pos, {});
+        var yawErr = wrapAngle(yp.yaw - yaw);
+        var pitErr = yp.pitch - pitch;
+        yaw += clamp(yawErr, -TURN_YAW * dt, TURN_YAW * dt);
+        pitch += clamp(pitErr, -TURN_PITCH * dt, TURN_PITCH * dt);
+        bankTarget = clamp(-yawErr * 1.4, -0.9, 0.9);
+        throttle = clamp(throttle, 0.3, 0.9);
+      }
+    }
+
+    /* --- belok manual --- */
+    var yawIn = 0, pitIn = 0;
+    if (keys.KeyA || keys.ArrowLeft) yawIn -= 1;
+    if (keys.KeyD || keys.ArrowRight) yawIn += 1;
+    if (keys.ArrowUp) pitIn += 1;
+    if (keys.ArrowDown) pitIn -= 1;
+    if (yawIn !== 0 || pitIn !== 0) {
+      if (autopilot) { autopilot = false; showToast('Autopilot dimatikan — kendali manual', 1600); }
+    }
+    yaw += yawIn * TURN_YAW * dt * (boosting ? 0.75 : 1);
+    pitch = clamp(pitch + pitIn * TURN_PITCH * dt, -1.45, 1.45);
+
+    /* seret mouse */
+    if (dragDx !== 0 || dragDy !== 0) {
+      if (autopilot) { autopilot = false; }
+      yaw -= dragDx * 0.0034;
+      pitch = clamp(pitch + dragDy * 0.0034, -1.45, 1.45);
+      bankTarget = clamp(-dragDx * 0.012, -1.0, 1.0);
+      dragDx = 0; dragDy = 0;
+    } else if (yawIn !== 0) {
+      bankTarget = -yawIn * 0.85;
+    } else if (!autopilot) {
+      bankTarget *= Math.exp(-dt * 3.2);
+    }
+    bank += (bankTarget - bank) * Math.min(1, dt * 7);
+
+    /* --- basis jet --- */
+    _e.set(-pitch, yaw, bank);
+    _q.setFromEuler(_e);
+    var fwd = dirFromAngles(yaw, pitch);
+    var right = _v1.set(1, 0, 0).applyQuaternion(_q).clone();
+    var upL = _v2.set(0, 1, 0).applyQuaternion(_q).clone();
+
+    /* --- akselerasi --- */
+    var acc = _v3.set(0, 0, 0);
+    var thrustOn = keys.KeyW || keys.ArrowUp;
+    if (thrustOn) {
+      var a = THRUST * throttle * (boosting ? BOOST_MULT : 1) * (limp ? 0.12 : 1);
+      acc.addScaledVector(fwd, a);
+    }
+    if (keys.KeyS || keys.ArrowDown) {
+      acc.addScaledVector(fwd, -12 * (limp ? 0.2 : 1));
+    }
+    if (keys.KeyE) acc.addScaledVector(upL, STRAFE_ACC);
+    if (keys.KeyQ) acc.addScaledVector(upL, -STRAFE_ACC);
+    relVel.addScaledVector(acc, dt);
+
+    /* --- redaman --- */
+    var damp = DAMPING;
+    if (keys.Space || keys.KeyS) damp = BRAKE_DAMPING;
+    relVel.multiplyScalar(Math.exp(-dt * damp));
+
+    /* --- batasi kecepatan --- */
+    var vmax = boosting ? BOOST_VMAX : CRUISE_VMAX;
+    var sp = relVel.length();
+    if (sp > vmax) relVel.multiplyScalar(1 - Math.min(1, dt * 2.2) * (sp - vmax) / sp);
+
+    jetPos.addScaledVector(relVel, dt);
+    warpCooldown = Math.max(0, warpCooldown - dt);
+
+    /* --- konsumsi bahan bakar --- */
+    if (thrustOn) fuel -= dt * throttle * (boosting ? 3.6 : 0.3);
+    if (keys.KeyA || keys.KeyD || keys.KeyQ || keys.KeyE) fuel -= dt * 0.12;
+    fuel = clamp(fuel, 0, 100);
+
+    /* --- tabrakan permukaan benda --- */
+    collide(dt);
+
+    /* --- kamera --- */
+    var cs = cameraState;
+    cs.yaw = yaw; cs.pitch = pitch;
+    cs.vel.copy(relVel);
+    if (camMode === 'cockpit') {
+      fwd.clone().multiplyScalar(0.15);
+      cs.pos.copy(jetPos).addScaledVector(fwd, 0.15).addScaledVector(upL, 0.1);
+      if (snapCam) { cs.pos.copy(jetPos).addScaledVector(fwd, 0.15).addScaledVector(upL, 0.1); snapCam = false; }
+    } else {
+      _v4.copy(jetPos).addScaledVector(fwd, -3.4).addScaledVector(upL, 1.05);
+      if (snapCam) { cs.pos.copy(_v4); snapCam = false; }
+      else cs.pos.lerp(_v4, 1 - Math.exp(-dt * 9));
+    }
+    shake = Math.max(0, shake - dt * 1.8);
+    if (shake > 0) {
+      cs.pos.x += (Math.random() - 0.5) * shake * 0.14;
+      cs.pos.y += (Math.random() - 0.5) * shake * 0.14;
+    }
+    warpFlash = Math.max(0, warpFlash - dt * 2.2);
+    audioFrame(boosting);
+  }
+
+  function collide(dt) {
+    for (var i = 0; i < bodies.length; i++) {
+      var b = bodies[i];
+      if (b.type === 'star') continue;
+      bodyWorldPos(b, _v5);
+      var d = _v5.distanceTo(jetPos);
+      var minD = b.radiusKm * 1.03;
+      if (d < minD && d > 1e-9) {
+        _v6.copy(jetPos).sub(_v5).normalize();
+        jetPos.copy(_v5).addScaledVector(_v6, minD);
+        var vn = relVel.dot(_v6);
+        if (vn < 0) {
+          relVel.addScaledVector(_v6, -vn * 1.35);
+          var dmg = clamp(-vn * 0.30, 2, 26);
+          if (!api._collideCd || api._collideCd <= 0) {
+            hull = clamp(hull - dmg, 0, 100);
+            damageFlash = Math.min(1, dmg / 18 + 0.3);
+            shake = Math.min(1, dmg / 14);
+            sfxHit();
+            burst(jetPos, 22, 1.0, 0.55, 0.15, 3.2, 0.7);
+            showToast('TABRAKAN dengan ' + b.name.toUpperCase() + ' — hull −' + Math.round(dmg) + '%', 2400);
+            api._collideCd = 0.7;
+          }
+        }
+      }
+    }
+    if (api._collideCd > 0) api._collideCd -= dt;
+    if (hull <= 0) {
+      hull = 25; fuel = Math.max(fuel, 30);
+      placeJetAtStation();
+      shake = 0; damageFlash = 1;
+      showToast('HULL HABIS — JF-01 diselamatkan ke Stasiun Garuda (skor −500)', 4200);
+      score = Math.max(0, score - 500);
+      sfxHit();
+    }
+  }
+
+  /* =======================================================================
+     UPDATE VISUAL + MISI — dipanggil dari loop utama sesudah applyPositions
+     ======================================================================= */
+  function frame(dt) {
+    if (!inited) {
+      if (!scene || !bodies || !bodies.length) return;
+      ensureInit();
+    }
+    dt = Math.min(dt, 0.05);
+    if (api.flying) missionTime += dt;
+
+    /* --- kecepatan jangkar untuk frame berikutnya --- */
+    var newAnchor = nearestBodyTo(jetPos);
+    if (newAnchor && newAnchor !== anchor) {
+      anchor = newAnchor;
+      anchorVel.set(0, 0, 0);
+    }
+    if (anchor) {
+      /* prev disimpan di _jp oleh frame sebelumnya */
+      if (anchor._jp && dt > 0) {
+        bodyWorldPos(anchor, _v1);
+        anchorVel.copy(_v1).sub(anchor._jp).divideScalar(dt);
+        if (anchorVel.length() > 3e5) anchorVel.setLength(3e5);
+      }
+    }
+    for (var bi = 0; bi < bodies.length; bi++) {
+      var bb = bodies[bi];
+      if (bb.type === 'star') continue;
+      if (!bb._jp) bb._jp = new V3();
+      bodyWorldPos(bb, bb._jp);
+    }
+
+    /* --- stasiun --- */
+    stationPos(_v1);
+    station.group.position.copy(_v1).sub(rebaseOffset);
+    station.group.rotation.y += dt * 0.25;
+    if (station.beacon) station.beacon.visible = (performance.now() * 0.001 % 1.4) < 0.9;
+
+    /* --- jet --- */
+    if (group) {
+      group.position.copy(jetPos).sub(rebaseOffset);
+      group.rotation.set(-pitch, yaw, bank);
+      group.visible = api.flying ? (camMode !== 'cockpit') : true;
+      var thNow = api.flying ? throttle : 0;
+      var boostNow = api.flying && (keys.ShiftLeft || keys.ShiftRight) && fuel > 0.5;
+      var fl = (0.25 + thNow * 1.1 + (boostNow ? 0.9 : 0)) * (0.9 + 0.16 * Math.sin(performance.now() * 0.045) + Math.random() * 0.06);
+      if (flameOuter) { flameOuter.scale.set(1, Math.max(0.05, fl), 1); flameOuter.visible = api.flying && thNow > 0.12; }
+      if (flameInner) { flameInner.scale.set(1, Math.max(0.05, fl * 0.8), 1); flameInner.visible = api.flying && thNow > 0.12; }
+      if (jetLight) jetLight.intensity = api.flying ? (0.4 + thNow * 1.6 + (boostNow ? 1.2 : 0)) : 0;
+      var blink = (performance.now() * 0.001 % 1.6) < 1.1;
+      if (navRed) navRed.visible = blink;
+      if (navGreen) navGreen.visible = !blink;
+    }
+    if (sunLight && anchor) {
+      /* arah ke Matahari dalam koordinat render: Matahari di absolut (0,0,0) */
+      _v1.copy(group ? group.position : jetPos);
+      _v2.set(-rebaseOffset.x, -rebaseOffset.y, -rebaseOffset.z); /* posisi render Matahari */
+      _v2.sub(_v1).normalize();
+      sunLight.position.copy(_v1).addScaledVector(_v2, 100);
+      sunLight.target.position.copy(_v1);
+      sunLight.target.updateMatrixWorld();
+    }
+
+    /* --- partikel jejak mesin & contrail --- */
+    updateParticles(dt);
+    if (api.flying) emitEngineTrail(dt);
+
+    /* --- gerbang --- */
+    for (var gi = 0; gi < gates.length; gi++) {
+      var gt = gates[gi];
+      gt.mesh.position.copy(gt.pos).sub(rebaseOffset);
+      gt.mesh.rotation.z += dt * 0.35;
+      var isActiveGate = missionIndex === 2 && gi === gateIndex;
+      var pul = 1 + 0.06 * Math.sin(performance.now() * 0.004 + gi);
+      gt.mesh.scale.set(pul, pul, pul);
+      gt.mesh.material.opacity = gt.passed ? 0.18 : (isActiveGate ? 0.95 : 0.45);
+      gt.glow.position.copy(gt.pos).sub(rebaseOffset);
+      gt.glow.visible = !gt.passed;
+    }
+
+    /* --- probe --- */
+    for (var pi = 0; pi < probes.length; pi++) {
+      var pr = probes[pi];
+      if (pr.got) continue;
+      probePos(pr.def, _v1);
+      pr.mesh.position.copy(_v1).sub(rebaseOffset);
+      pr.mesh.rotation.y += dt * 1.6; pr.mesh.rotation.x += dt * 0.7;
+      pr.glow.position.copy(_v1).sub(rebaseOffset);
+      var sc = 4.5 + Math.sin(performance.now() * 0.004 + pi * 1.7) * 0.9;
+      pr.glow.scale.set(sc, sc, 1);
+      if (api.flying && jetPos.distanceTo(_v1) < 2.4) {
+        pr.got = true; probesGot++;
+        pr.mesh.visible = false; pr.glow.visible = false;
+        burst(_v1, 26, 1.0, 0.75, 0.25, 3.5, 0.9);
+        sfxPickup();
+        addScore(250, 'PROBE «' + pr.def.label.toUpperCase() + '» TERKUMPUL');
+      }
+    }
+
+    /* --- komet --- */
+    updateComet(dt);
+
+    /* --- aurora --- */
+    if (auroraMat) {
+      auroraMat.uniforms.uTime.value += dt;
+      var ea = findBody('earth');
+      if (ea) {
+        bodyWorldPos(ea, _v1);
+        auroraMat.uniforms.uSunDir.value.copy(_v1).multiplyScalar(-1).normalize();
+      }
+    }
+
+    /* --- isi ulang di stasiun / dekat planet (panel surya) --- */
+    if (api.flying) {
+      stationPos(_v2);
+      var dStation = jetPos.distanceTo(_v2);
+      if (dStation < 7) {
+        if (fuel < 100 || hull < 100) {
+          fuel = clamp(fuel + dt * 35, 0, 100);
+          hull = clamp(hull + dt * 12, 0, 100);
+          if (Math.floor(performance.now() / 500) !== (api._stTick | 0)) {
+            api._stTick = Math.floor(performance.now() / 500);
+            showToast('Stasiun Garuda: bahan bakar & hull terisi…', 1100);
+          }
+        }
+      } else if (anchor && dStation < 4000) {
+        /* jauh dari stasiun: panel surya mengisi pelan di dekat planet */
+      }
+      if (anchor && dStation >= 7) {
+        bodyWorldPos(anchor, _v3);
+        var surfD = jetPos.distanceTo(_v3) - anchor.radiusKm;
+        if (surfD < anchor.radiusKm * 18) fuel = clamp(fuel + dt * 1.6, 0, 100);
+      }
+
+      /* bonus lintas dekat */
+      if (anchor && anchor.key && !visited[anchor.key] && anchor.type === 'planet') {
+        bodyWorldPos(anchor, _v3);
+        if (jetPos.distanceTo(_v3) < anchor.radiusKm * 2.4) {
+          visited[anchor.key] = true;
+          addScore(100, 'Lintas dekat ' + anchor.name.toUpperCase());
+        }
+      }
+
+      checkMissions(dt);
+      updateHUD();
+      if (!api.flying) audioFrame(false);
+    } else {
+      audioFrame(false);
+    }
+    if (hud.jetFlash) hud.jetFlash.style.opacity = String(warpFlash * 0.85);
+    if (hud.jetDamage) {
+      damageFlash = Math.max(0, damageFlash - dt * 0.7);
+      var lowHull = hull < 30 ? (0.25 + 0.2 * Math.sin(performance.now() * 0.006)) : 0;
+      hud.jetDamage.style.opacity = String(clamp(damageFlash * 0.9 + lowHull, 0, 1));
+    }
+    if (toastTimer > 0) {
+      toastTimer -= dt;
+      if (toastTimer <= 0 && hud.jetToast) hud.jetToast.style.opacity = '0';
+    }
+  }
+
+  function emitEngineTrail(dt) {
+    var thrustOn = keys.KeyW || keys.ArrowUp;
+    var fwd = dirFromAngles(yaw, pitch);
+    if (thrustOn && throttle > 0.15) {
+      emitAcc += dt * (26 + throttle * 46);
+      var boostNow = (keys.ShiftLeft || keys.ShiftRight) && fuel > 0.5;
+      while (emitAcc >= 1) {
+        emitAcc -= 1;
+        _v1.copy(jetPos).addScaledVector(fwd, -0.62);
+        _v1.x += (Math.random() - 0.5) * 0.05; _v1.y += (Math.random() - 0.5) * 0.05; _v1.z += (Math.random() - 0.5) * 0.05;
+        _v2.copy(anchorVel).addScaledVector(relVel, 0.25).addScaledVector(fwd, -(5 + throttle * 9 + (boostNow ? 12 : 0)));
+        if (boostNow) spawnParticle(_v1, _v2, 0.55 + Math.random() * 0.4, 0.45, 0.65, 1.0, 0.6);
+        else spawnParticle(_v1, _v2, 0.5 + Math.random() * 0.45, 1.0, 0.48, 0.14, 0.6);
+      }
+    }
+    /* contrail saat belok tajam */
+    if (Math.abs(bank) > 0.45 && relVel.length() > 18) {
+      contrailAcc += dt * 34;
+      while (contrailAcc >= 1) {
+        contrailAcc -= 1;
+        _e.set(-pitch, yaw, bank); _q.setFromEuler(_e);
+        var side = Math.random() < 0.5 ? 0.62 : -0.62;
+        _v3.set(side, 0, -0.3).applyQuaternion(_q).add(jetPos);
+        _v2.copy(anchorVel).addScaledVector(relVel, 0.55);
+        spawnParticle(_v3, _v2, 1.1 + Math.random() * 0.7, 0.35, 0.5, 0.75, 0.4);
+      }
+    }
+  }
+
+  function updateParticles(dt) {
+    if (!particles) return;
+    var posAttr = particles.geo.getAttribute('position');
+    var colAttr = particles.geo.getAttribute('color');
+    for (var i = 0; i < particles.pool.length; i++) {
+      var p = particles.pool[i];
+      if (!p.alive) { posAttr.setXYZ(i, 0, -99999, 0); continue; }
+      p.life -= dt;
+      if (p.life <= 0) { p.alive = false; posAttr.setXYZ(i, 0, -99999, 0); colAttr.setXYZ(i, 0, 0, 0); continue; }
+      if (p.drag) p.vel.multiplyScalar(Math.exp(-dt * p.drag * 0.25));
+      p.pos.addScaledVector(p.vel, dt);
+      posAttr.setXYZ(i, p.pos.x - rebaseOffset.x, p.pos.y - rebaseOffset.y, p.pos.z - rebaseOffset.z);
+      var f = Math.pow(p.life / p.maxLife, 1.4);
+      colAttr.setXYZ(i, p.r * f, p.g * f, p.b * f);
+    }
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+  }
+
+  function updateComet(dt) {
+    if (!comet) return;
+    cometPosAbs(_v1);
+    comet.group.position.copy(_v1).sub(rebaseOffset);
+    var distAU = _v1.length() / (AU_KM / RAD);
+    var camD = _v1.distanceTo(cameraState.pos);
+    var comaScale = clamp(camD * 0.035, 3, 6000);
+    /* coma tidak boleh raksasa saat dekat: batasi juga oleh jarak matahari */
+    comaScale = Math.min(comaScale, clamp(2600 / Math.max(0.4, distAU), 3, 2600));
+    comet.coma.scale.set(comaScale, comaScale, 1);
+    comet.coma.material.opacity = clamp(1.6 - distAU * 0.09, 0.25, 0.95);
+    var tailLen = clamp(3000 / Math.pow(Math.max(0.5, distAU), 1.5), 0, 3000);
+    if (tailLen > 1) {
+      comet.holder.visible = true;
+      /* ekor menjauhi Matahari (origin absolut) */
+      _v2.copy(_v1).normalize();
+      comet.holder.quaternion.setFromUnitVectors(new V3(0, 1, 0), _v2);
+      comet.tail.scale.set(tailLen * 0.05 + 0.4, tailLen, tailLen * 0.05 + 0.4);
+      comet.tail.position.set(0, tailLen * 0.5, 0);
+      comet.tail.material.opacity = clamp(0.5 - distAU * 0.03, 0.05, 0.4);
+    } else {
+      comet.holder.visible = false;
+    }
+    comet.group.rotation.y += dt * 0.2;
+    void dt;
+  }
+
+  /* =======================================================================
+     LOGIKA MISI
+     ======================================================================= */
+  function checkMissions(dt) {
+    if (missionIndex === 0) {
+      stationPos(_v1);
+      if (jetPos.distanceTo(_v1) < 3.2) { addScore(1000, 'Merapat di STASIUN GARUDA'); completeMission(); }
+    } else if (missionIndex === 1) {
+      var m = findBodyByName('Bulan');
+      if (m) { bodyWorldPos(m, _v1); if (jetPos.distanceTo(_v1) < 7) { addScore(1000, 'Terbang lintas BULAN'); completeMission(); } }
+    } else if (missionIndex === 2) {
+      var gt = gates[gateIndex];
+      if (gt && jetPos.distanceTo(gt.pos) < 6) {
+        gt.passed = true;
+        addScore(250, 'GERBANG ' + (gateIndex + 1) + ' DILEWATI');
+        beep(990, 0.2, 'sine', 0.13);
+        gateIndex++;
+        if (gateIndex >= gates.length) { addScore(500, 'SLALOM SABUK ASTEROID TUNTAS'); completeMission(); }
+        else showToast('Gerbang berikutnya aktif — tekan X bila jauh', 2600);
+      }
+    } else if (missionIndex === 3) {
+      var s = findBody('saturn');
+      if (s) {
+        bodyWorldPos(s, _v1);
+        var d = jetPos.distanceTo(_v1);
+        /* normal bidang cincin dari poros nyata Saturnus */
+        var axis = _v2.set(0, 1, 0).applyQuaternion(s.spin.getWorldQuaternion(_q));
+        _v3.copy(jetPos).sub(_v1);
+        var planeD = Math.abs(_v3.dot(axis));
+        if (d > s.radiusKm * 1.05 && d < s.radiusKm * 3.3 && planeD < s.radiusKm * 0.22) {
+          scanProgress += dt;
+          if (Math.random() < dt * 8) spawnParticle(jetPos, _v4.set(0, 0, 0), 0.4, 0.4, 0.9, 1.0, 0);
+          if (scanProgress >= 2.5) { addScore(1000, 'Pindai CINCIN SATURNUS selesai'); completeMission(); }
+        } else {
+          scanProgress = Math.max(0, scanProgress - dt * 0.5);
+        }
+      }
+    } else if (missionIndex === 4) {
+      var e = findBody('earth');
+      if (e) {
+        bodyWorldPos(e, _v1);
+        if (jetPos.distanceTo(_v1) < e.radiusKm * 4) {
+          dwellProgress += dt;
+          if (dwellProgress >= 2) { addScore(1000, 'Tiba kembali di BUMI'); completeMission(); }
+        } else dwellProgress = Math.max(0, dwellProgress - dt);
+      }
+    } else if (missionIndex === 5 && !bonusDone) {
+      cometPosAbs(_v1);
+      if (jetPos.distanceTo(_v1) < 30) {
+        dwellProgress += dt;
+        if (dwellProgress >= 1.5) {
+          bonusDone = true;
+          addScore(1500, 'BONUS: dekatan dengan KOMET GF-1');
+          missionIndex = 6;
+          saveBest();
+          sfxMission();
+        }
+      } else dwellProgress = Math.max(0, dwellProgress - dt);
+    }
+  }
+
+  function missionProgress() {
+    if (missionIndex === 2) return gateIndex / 3;
+    if (missionIndex === 3) return clamp(scanProgress / 2.5, 0, 1);
+    if (missionIndex === 4) return clamp(dwellProgress / 2, 0, 1);
+    if (missionIndex === 5) return clamp(dwellProgress / 1.5, 0, 1);
+    if (missionIndex >= 6) return 1;
+    var obj = getObjective(_v4);
+    var d = jetPos.distanceTo(obj.pos);
+    return clamp(1 - d / 600, 0.04, 1);
+  }
+
+  /* =======================================================================
+     HUD
+     ======================================================================= */
+  function projectMarker(absPos, el, labelEl, label) {
+    camera.updateMatrixWorld();
+    var camFwd = camera.getWorldDirection(_v5);
+    _v4.copy(absPos).sub(rebaseOffset);
+    var behind = _v4.dot(camFwd) < 0;
+    if (behind) { _v4.x *= -1; _v4.y *= -1; }
+    _v4.x /= Math.max(0.25, camera.aspect || 1);
+    _v4.project(camera);
+    var W = window.innerWidth, H = window.innerHeight, m = 54;
+    var x = (_v4.x * 0.5 + 0.5) * W;
+    var y = (-_v4.y * 0.5 + 0.5) * H;
+    if (behind || _v4.z > 1) { /* paksa ke tepi bawah */
+      y = H - m * 0.6;
+    }
+    x = clamp(x, m, W - m); y = clamp(y, m, H - m);
+    el.style.transform = 'translate(' + x.toFixed(0) + 'px,' + y.toFixed(0) + 'px)';
+    if (labelEl) labelEl.textContent = label;
+  }
+
+  function updateHUD() {
+    if (!hud.jetSpd) return;
+    var spd = relVel.length() * 1000; /* unit -> km/s */
+    hud.jetSpd.textContent = fmtInt(spd);
+    hud.jetThrBar.style.width = (throttle * 100).toFixed(0) + '%';
+    hud.jetThrVal.textContent = Math.round(throttle * 100) + '%';
+    hud.jetFuelBar.style.width = fuel.toFixed(0) + '%';
+    hud.jetFuelBar.className = fuel < 25 ? 'low' : '';
+    hud.jetFuelVal.textContent = Math.round(fuel) + '%';
+    hud.jetHullBar.style.width = hull.toFixed(0) + '%';
+    hud.jetHullBar.className = hull < 30 ? 'low' : '';
+    hud.jetHullVal.textContent = Math.round(hull) + '%';
+    hud.jetCamLabel.textContent = camMode === 'cockpit' ? 'KOKPIT' : 'KEJAR';
+    if (anchor) {
+      bodyWorldPos(anchor, _v3);
+      var distC = jetPos.distanceTo(_v3);
+      hud.jetAnchor.textContent = anchor.name.toUpperCase() + (autopilot ? ' · AUTOPILOT' : '');
+      hud.jetAlt.textContent = fmtDistKm(Math.max(0, distC - anchor.radiusKm));
+    }
+    hud.jetWarpInfo.textContent = warpCooldown > 0 ? 'Warp pendingin… ' + Math.ceil(warpCooldown) + ' dtk' : 'Warp siap — tekan X';
+    hud.jetScore.textContent = fmtInt(score);
+    hud.jetProbes.textContent = probesGot + '/10';
+    hud.jetTimer.textContent = fmtTime(missionTime);
+    var txt = MISSION_TEXT[Math.min(missionIndex, 6)];
+    hud.jetMissionTitle.textContent = txt[0];
+    hud.jetMissionDesc.textContent = txt[1];
+    hud.jetMissionBar.style.width = (missionProgress() * 100).toFixed(0) + '%';
+    var obj = getObjective(_v3);
+    if (obj.kind !== 'none') {
+      var dd = jetPos.distanceTo(obj.pos);
+      hud.jetMissionDist.textContent = 'Target: ' + obj.label + ' · jarak ' + fmtDistKm(dd);
+      hud.jetMarker.style.display = 'block';
+      projectMarker(obj.pos, hud.jetMarker, hud.jetMarkerLabel, obj.label + ' · ' + fmtDistKm(dd));
+    } else {
+      hud.jetMissionDist.textContent = 'Patroli bebas. Probe tersisa: ' + (probes.length - probesGot);
+      hud.jetMarker.style.display = 'none';
+    }
+    var abtn = document.getElementById('jetBtnAuto');
+    if (abtn) abtn.classList.toggle('on', autopilot);
+    drawRadar();
+  }
+
+  function drawRadar() {
+    var cv = hud.jetRadar;
+    if (!cv) return;
+    var ctx = cv.getContext('2d');
+    var W = cv.width, H = cv.height, cx = W / 2, cy = H / 2, R = W / 2 - 6;
+    ctx.clearRect(0, 0, W, H);
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(3,18,26,0.72)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(90,220,255,0.55)'; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.strokeStyle = 'rgba(90,220,255,0.18)';
+    [0.33, 0.66].forEach(function (f) { ctx.beginPath(); ctx.arc(cx, cy, R * f, 0, Math.PI * 2); ctx.stroke(); });
+    /* garis sapuan */
+    var sa = (performance.now() * 0.001) % (Math.PI * 2);
+    ctx.strokeStyle = 'rgba(90,220,255,0.35)';
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(sa) * R, cy + Math.sin(sa) * R); ctx.stroke();
+    var fwd = dirFromAngles(yaw, pitch);
+    var rxv = _v1.set(-fwd.z, 0, fwd.x).normalize(); /* kanan dalam bidang XZ */
+    function toRadar(absPos) {
+      _v2.copy(absPos).sub(jetPos);
+      var d = _v2.length();
+      var px = Math.min(R - 3, 13 * Math.log10(1 + d));
+      if (d < 1e-6) return { x: cx, y: cy, d: d };
+      var rightC = _v2.dot(rxv);
+      var fwdC = _v2.x * fwd.x + _v2.z * fwd.z;
+      var inv = px / d;
+      return { x: cx + rightC * inv, y: cy - fwdC * inv, d: d };
+    }
+    /* planet */
+    for (var i = 0; i < PLANETS.length; i++) {
+      var b = findBody(PLANETS[i].key); if (!b) continue;
+      bodyWorldPos(b, _v3);
+      var p = toRadar(_v3);
+      var col = '#9db8d8';
+      try { if (typeof bodyColorOf === 'function') col = '#' + bodyColorOf(b).getHexString(); } catch (e) {}
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(p.x, p.y, b.type === 'planet' && b.radiusKm > 5 ? 3.2 : 2.2, 0, Math.PI * 2); ctx.fill();
+    }
+    /* matahari */
+    _v3.set(0, 0, 0);
+    var ps = toRadar(_v3);
+    ctx.fillStyle = '#ffd76a'; ctx.beginPath(); ctx.arc(ps.x, ps.y, 3.4, 0, Math.PI * 2); ctx.fill();
+    /* stasiun */
+    stationPos(_v3);
+    var pst = toRadar(_v3);
+    ctx.strokeStyle = '#51ff9e'; ctx.lineWidth = 1.4;
+    ctx.strokeRect(pst.x - 3.4, pst.y - 3.4, 6.8, 6.8);
+    /* probe tersisa */
+    ctx.fillStyle = '#ffc84d';
+    for (var j = 0; j < probes.length; j++) {
+      if (probes[j].got) continue;
+      probePos(probes[j].def, _v3);
+      var pp = toRadar(_v3);
+      ctx.fillRect(pp.x - 1.6, pp.y - 1.6, 3.2, 3.2);
+    }
+    /* target misi: cincin berdenyut */
+    var obj = getObjective(_v3);
+    if (obj.kind !== 'none') {
+      var po = toRadar(obj.pos);
+      var rr = 5 + 2.4 * Math.sin(performance.now() * 0.008);
+      ctx.strokeStyle = '#ff5d7a'; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.arc(po.x, po.y, Math.max(3, rr), 0, Math.PI * 2); ctx.stroke();
+    }
+    /* pemain: segitiga di tengah menghadap ke atas */
+    ctx.fillStyle = '#7df3ff';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 6); ctx.lineTo(cx - 4.4, cy + 5); ctx.lineTo(cx + 4.4, cy + 5); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(160,230,255,0.9)';
+    ctx.font = '9px monospace'; ctx.textAlign = 'left';
+    ctx.fillText('RADAR', 8, 14);
+  }
+
+  /* =======================================================================
+     TOMBOL GLOBAL
+     ======================================================================= */
+  window.addEventListener('keydown', function (e) {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.target.isContentEditable)) return;
+    if (e.code === 'KeyJ') { setFlying(!api.flying); }
+    else if (!api.flying) return;
+    else if (e.code === 'KeyC') cycleCamera();
+    else if (e.code === 'KeyG') toggleAutopilot();
+    else if (e.code === 'KeyX') warpAction();
+    else if (e.code === 'KeyF') { if (hud.jetHelp) hud.jetHelp.classList.toggle('jet-hidden'); }
+    else if (e.code === 'KeyN') toggleMutePublic();
+  });
+
+  /* =======================================================================
+     API PUBLIK (dipakai patch di 30-controls.js & 60-main.js)
+     ======================================================================= */
+  api.isFlying = function () { return api.flying; };
+  api.frame = frame;
+  api.applyFlight = applyFlight;
+  api.drag = function (dx, dy) { dragDx += dx; dragDy += dy; };
+  api.wheel = function (k) { wheelK *= k; };
+  api.setDestination = setDestination;
+  api.toggle = setFlying;
+  api.reset = resetGame;
+  /* tombol di bar atas (40-ui.html) */
+  var bootBtn = document.getElementById('btnJet');
+  if (bootBtn) bootBtn.addEventListener('click', function () { setFlying(!api.flying); });
+  return api;
+})();
