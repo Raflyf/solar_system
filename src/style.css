@@ -307,6 +307,9 @@ body.surface-active #infoPanel { display: none !important; }
   font-size: 12px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums;
 }
 .sb-row b { color: var(--accent); }
+.sb-scrub { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; font-weight: 800; color: #5a626e; }
+.sb-scrub input { flex: 1; accent-color: var(--gold); min-width: 0; }
+.sb-scrub span { color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
 #surfaceBar .panel-note { margin-left: 0; margin-right: 0; }
 .scrub-wrap {
   display: flex; align-items: center; gap: 10px; flex: 1 1 100%;

@@ -563,6 +563,18 @@ function wireSurfaceBarOnce(): void {
     }
   });
   $('sbExit').addEventListener('click', () => controller?.exitSurface(true));
+  const sbScrub = $<HTMLInputElement>('sbScrub');
+  sbScrub.addEventListener('input', () => {
+    const v = Number(sbScrub.value) / 1000;
+    const off = Math.sign(v) * (Math.exp(Math.abs(v) * Math.log(73001)) - 1);
+    ctx.app.days = scrubAnchor + off;
+    const a = Math.abs(off);
+    $('sbScrubLabel').textContent = a < 0.05 ? 'hari ini'
+      : a < 1 ? `${off.toFixed(0).replace('-', '−')} hari`
+      : `${(off / 365.25).toFixed(1).replace('-', '−').replace('.', ',')} tahun`;
+  });
+  sbScrub.addEventListener('pointerdown', () => { scrubbing = true; });
+  window.addEventListener('pointerup', () => { scrubbing = false; });
   $('btnSurface').addEventListener('click', () => {
     const b = currentInfoBody ?? ctx.cameraState.target;
     if (!b || !controller) return;
