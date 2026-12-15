@@ -76,12 +76,27 @@ cocok dengan hukum bola langit dari RA/Dec referensi).
 Klik benda lalu **Berada di Permukaan**: kamera berada di titik
 lintang/bujur nyata benda itu (default Bumi: Cianjur), dengan langit
 siang/senja/malam sesuai posisi Matahari sebenarnya. Seret untuk
-melihat sekeliling, roda untuk zoom lensa, WASD untuk berpindah tempat.
-Tekstur detail permukaan memakai **tile resmi NASA**: GIBS
-Blue Marble (~250 m/px) untuk Bumi, NASA Trek untuk Mars (Viking
-232 m/px), Bulan (LRO LOLA), dan Io (Galileo 1 km/px). Benda lain
-memakai peta global NASA yang sama dengan permukaan planetnya.
-Tidak ada tekstur karangan/prosedural di permukaan mana pun.
+melihat sekeliling, roda untuk zoom lensa, WASD untuk berpindah tempat,
+`Esc` untuk keluar.
+
+Detail permukaan dibangun sebagai **clipmap tudung bola** (hingga lima
+tingkat, rasio ~3,2x) tepat pada radius benda, bukan satu bidang datar
+yang melayang. Patch lama tetap tampil sampai tekstur pengganti siap,
+sehingga berjalan atau mengubah ketinggian tidak pernah menampilkan
+tanah kosong. Sumber citra resmi per benda:
+
+| Benda | Sumber detail |
+| --- | --- |
+| Bumi | Esri World Imagery (tile Web Mercator, ~1 m/px) |
+| Bulan | NASA LRO WAC 303 ppd (ArcGIS ImageServer, ~100 m/px) |
+| Mars | NASA Mars Viking MDIM21 232 m (ImageServer) |
+| Merkurius, Venus, Io, Europa, Ganymede, Rhea, Iapetus, Phobos, Titan | peta global NASA Trek (tile WMTS) |
+| Benda lain | peta global NASA yang sama dengan bola planetnya |
+
+Tidak ada tekstur karangan/prosedural di permukaan mana pun: bila tile
+tidak tersedia, yang dipakai adalah peta global NASA dengan offset dan
+repeat yang benar. Garis orbit dan sabuk asteroid disembunyikan selama
+POV karena keduanya lapisan skematik, bukan benda langit.
 
 ## Skala
 

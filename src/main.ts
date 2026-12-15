@@ -50,6 +50,7 @@ let currentInfoStar: StarRecord | null = null;
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
 
 function setLoading(pct: number, label: string): void {
@@ -133,6 +134,13 @@ function updateLabels(): void {
     _v.copy(b.absPos).sub(cs.pos);
     const dist = _v.length();
     if (_v.dot(camFwd) <= 0) { el.style.display = 'none'; continue; }
+    // di mode permukaan, sembunyikan label benda di bawah cakrawala
+    const sf = controller?.surface;
+    if (sf?.active) {
+      const dip = Math.acos(1 / (1 + sf.altFrac));
+      _v3.copy(_v).normalize();
+      if (Math.asin(clampf(_v3.dot(sf.zenith), -1, 1)) < -dip) { el.style.display = 'none'; continue; }
+    }
     _v.project(ctx.camera);
     const x = (_v.x * 0.5 + 0.5) * W;
     const y = (-_v.y * 0.5 + 0.5) * H;
@@ -182,7 +190,7 @@ function updateLabels(): void {
     el.style.display = 'block';
     el.style.transform = `translate(${pt.x.toFixed(0)}px,${pt.y.toFixed(0)}px) translate(10px,-50%)`;
   }
-  const showConst = ctx.app.constellationsOn && showBodies && !!sky;
+  const showConst = ctx.app.constellationsOn && showBodies && !!sky && !controller?.surface.active;
   for (const { el, dir } of constLabelEls) {
     if (!showConst || daySkyHide) { el.style.display = 'none'; continue; }
     const pt = skyPoint(dir);
@@ -252,7 +260,8 @@ function showInfo(body: RuntimeBody): void {
     table.appendChild(tr);
   }
   ($('btnMoons') as HTMLButtonElement).style.display = body.kind === 'planet' ? '' : 'none';
-  ($('btnSurface') as HTMLButtonElement).style.display = '';
+  const btnSurface = $('btnSurface') as HTMLButtonElement;
+  btnSurface.style.display = body.kind === 'sun' ? 'none' : '';
 }
 function hideInfo(): void {
   currentInfoBody = null;
@@ -472,6 +481,7 @@ function focusStar(star: StarRecord): void {
     showInfoStarOnly(star);
     return;
   }
+  if (controller?.surface.active) controller.exitSurface(false);
   const cs = ctx.cameraState;
   const yaw = Math.atan2(star.dir.x, star.dir.z);
   const pitch = Math.asin(clampf(star.dir.y, -1, 1));
@@ -485,22 +495,74 @@ function showInfoStarOnly(star: StarRecord): void {
 
 /* ============================== UI & pintasan ============================== */
 /* ============================== permukaan (POV) ============================== */
-const SURFACE_DEFAULTS: Record<string, [number, number]> = {
-  earth: [-6.82, 107.14], // Cianjur, Jawa Barat
-  'earth:Bulan': [0.67, 23.47], // lokasi Apollo 11 (Mare Tranquillitatis)
-  mars: [-4.6, 137.4], // kawah Gale (Curiosity)
+const SURFACE_PRESETS: Record<string, [string, number, number][]> = {
+  earth: [
+    ['Cianjur, Jawa Barat', -6.82, 107.14],
+    ['Jakarta', -6.2, 106.85],
+    ['Bandung', -6.92, 107.61],
+    ['Surabaya', -7.25, 112.75],
+    ['Medan', 3.59, 98.67],
+    ['Makassar', -5.14, 119.4],
+    ['Denpasar, Bali', -8.65, 115.21],
+    ['Jayapura, Papua', -2.55, 140.7],
+    ['Gunung Everest', 27.99, 86.93],
+  ],
+  'earth:Bulan': [
+    ['Apollo 11 (Mare Tranquillitatis)', 0.67, 23.47],
+    ['Apollo 17 (Taurus–Littrow)', 20.19, 30.77],
+    ['Kawah Tycho', -43.3, -11.4],
+  ],
+  mars: [
+    ['Kawah Gale (Curiosity)', -4.6, 137.4],
+    ['Kawah Jezero (Perseverance)', 18.44, 77.45],
+    ['Olympus Mons', 18.65, -133.8],
+    ['Valles Marineris', -14, -59],
+  ],
+  mercury: [
+    ['Caloris Planitia', 30.5, -170],
+    ['Kawah Rachmaninoff', 27.7, 57.6],
+  ],
+  venus: [
+    ['Maxwell Montes', 65.2, 3.3],
+    ['Lada Terra', -50, 20],
+  ],
+  'jupiter:Io': [
+    ['Loki Patera', 13.0, 308.8],
+    ['Pele', -18.7, 255.3],
+  ],
+  'jupiter:Europa': [
+    ['Conamara Chaos', 9.0, 274.0],
+    ['Thera Macula', -47.0, 181.0],
+  ],
+  'jupiter:Ganymede': [
+    ['Galileo Regio', 32.0, -150.0],
+    ['Uruk Sulcus', 0.8, -160.0],
+  ],
+  'jupiter:Callisto': [
+    ['Valhalla', 14.0, -56.0],
+    ['Asgard', 30.0, -140.0],
+  ],
+  'saturn:Titan': [
+    ['Lokasi pendaratan Huygens', -10.3, 167.3],
+    ['Kraken Mare', 68.0, 40.0],
+  ],
+  'saturn:Iapetus': [
+    ['Cassini Regio', 0.0, -90.0],
+    ['Wilayah terang', 0.0, 90.0],
+  ],
+  'mars:Phobos': [
+    ['Kawah Stickney', 1.0, 49.0],
+  ],
+  'neptune:Triton': [
+    ['Cantaloupe Terrain', 30.0, 30.0],
+  ],
 };
-const EARTH_PRESETS: [string, number, number][] = [
-  ['Cianjur, Jawa Barat', -6.82, 107.14],
-  ['Jakarta', -6.2, 106.85],
-  ['Bandung', -6.92, 107.61],
-  ['Surabaya', -7.25, 112.75],
-  ['Medan', 3.59, 98.67],
-  ['Makassar', -5.14, 119.4],
-  ['Denpasar, Bali', -8.65, 115.21],
-  ['Jayapura, Papua', -2.55, 140.7],
-  ['Gunung Everest', 27.99, 86.93],
-];
+
+function defaultSurfaceLatLon(body: RuntimeBody): [number, number] {
+  const list = SURFACE_PRESETS[body.key];
+  if (list && list.length) return [list[0]![1], list[0]![2]];
+  return [0, 0];
+}
 
 const ALT_MIN = 1e-6;
 const ALT_MAX = 0.5;
@@ -513,7 +575,17 @@ function sliderToAlt(v: number): number {
 
 function setupSurfaceBarFor(body: RuntimeBody): void {
   $('sbBody').textContent = body.name.toUpperCase();
-  ($('sbPresetRow') as HTMLElement).style.display = body.key === 'earth' ? '' : 'none';
+  const list = SURFACE_PRESETS[body.key] ?? [];
+  const row = $('sbPresetRow') as HTMLElement;
+  row.style.display = list.length ? '' : 'none';
+  const sel = $<HTMLSelectElement>('sbPreset');
+  sel.innerHTML = '';
+  for (const [name, lat, lon] of list) {
+    const opt = document.createElement('option');
+    opt.textContent = name;
+    opt.value = `${lat},${lon}`;
+    sel.appendChild(opt);
+  }
   const altEl = $<HTMLInputElement>('sbAlt');
   if (controller) altEl.value = String(altToSlider(controller.surface.altFrac));
   const latEl = $<HTMLInputElement>('sbLat');
@@ -548,17 +620,23 @@ function updateSurfaceBar(): void {
   const hh = Math.floor(solarHour);
   const mm = Math.floor((solarHour - hh) * 60);
   $('sbLocalTime').textContent = `Waktu matahari ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-  $('sbSunAlt').textContent = `Matahari ${s.sunAltDeg.toFixed(0)}°`;
+  $('sbSunAlt').textContent = s.sunAltDeg < 0
+    ? `Matahari ${s.sunAltDeg.toFixed(0)}° · malam`
+    : `Matahari ${s.sunAltDeg.toFixed(0)}°`;
+  const srcEl = $('sbSource');
+  if (s.loading) {
+    srcEl.textContent = s.textureSource
+      ? `Tekstur: ${s.textureSource} · menyempurnakan detail…`
+      : 'Tekstur: memuat citra detail permukaan…';
+  } else {
+    srcEl.textContent = s.textureSource
+      ? `Tekstur: ${s.textureSource}`
+      : 'Tekstur: peta global NASA (detail tile tidak tersedia di lokasi ini)';
+  }
 }
 
 function wireSurfaceBarOnce(): void {
   const presetSel = $<HTMLSelectElement>('sbPreset');
-  for (const [name, lat, lon] of EARTH_PRESETS) {
-    const opt = document.createElement('option');
-    opt.textContent = name;
-    opt.value = `${lat},${lon}`;
-    presetSel.appendChild(opt);
-  }
   presetSel.addEventListener('change', () => {
     if (!controller?.surface.active) return;
     const [lat, lon] = presetSel.value.split(',').map(Number);
@@ -591,8 +669,8 @@ function wireSurfaceBarOnce(): void {
   window.addEventListener('pointerup', () => { scrubbing = false; });
   $('btnSurface').addEventListener('click', () => {
     const b = currentInfoBody ?? ctx.cameraState.target;
-    if (!b || !controller) return;
-    const def = SURFACE_DEFAULTS[b.key] ?? [0, 0];
+    if (!b || !controller || b.kind === 'sun') return;
+    const def = defaultSurfaceLatLon(b);
     controller.enterSurface(b, def[0], def[1]);
   });
 }
@@ -631,6 +709,7 @@ function wireUI(): void {
     app.qualityTier = next;
     qBtn.textContent = next === 'hi' ? 'Kualitas: Tinggi' : 'Kualitas: Ringan';
     await planetsBuild.setQuality(next);
+    controller?.refreshSurface();
     const mwFile = 'milkyway_eso.jpg';
     const tex = await textures.loadSprite(mwFile);
     tex.wrapS = THREE.RepeatWrapping;
@@ -857,6 +936,7 @@ async function boot(): Promise<void> {
       $('surfaceBar').classList.toggle('hidden-light', !active);
       document.body.classList.toggle('surface-active', active);
       if (active && body) setupSurfaceBarFor(body);
+      updateStarScale();
     },
     onTourChange(active) {
       window.dispatchEvent(new CustomEvent('sol-tour', { detail: active }));
@@ -887,13 +967,17 @@ async function boot(): Promise<void> {
 function updateStarScale(): void {
   if (!sky) return;
   const h = ctx.renderer.domElement.height || window.innerHeight;
-  sky.starMaterial.uniforms['uScale']!.value = h / (2 * Math.tan((ctx.camera.fov * DEG) / 2));
+  // di permukaan, bintang harus kecil seperti titik, bukan bola cahaya
+  const surf = controller?.surface.active ? 0.55 : 1;
+  sky.starMaterial.uniforms['uScale']!.value = (h / (2 * Math.tan((ctx.camera.fov * DEG) / 2))) * surf;
 }
 
 /* ============================== loop ============================== */
 let last = performance.now();
 let fpsFrames = 0;
 let fpsAcc = 0;
+let lastFov = 0;
+let labelFrame = 0;
 
 function loop(now: number): void {
   requestAnimationFrame(loop);
@@ -910,12 +994,13 @@ function loop(now: number): void {
   controller?.update(dt);
   ctx.jet?.frame(dt);
   planetsBuild?.updateSunFx(dt);
-  if (sky && !ctx.jet?.flying) {
-    (sky.starMaterial.uniforms['uTime']!.value as number) += dt;
-  } else if (sky) {
-    (sky.starMaterial.uniforms['uTime']!.value as number) += dt;
+  if (Math.abs(ctx.camera.fov - lastFov) > 0.001) {
+    lastFov = ctx.camera.fov;
+    updateStarScale();
   }
-  updateLabels();
+  if (sky) (sky.starMaterial.uniforms['uTime']!.value as number) += dt;
+  // label memakai transform DOM; 30 Hz sudah mulus dan menghemat layout
+  if ((labelFrame++ & 1) === 0) updateLabels();
   updateStarMarker(now);
   updateBottomHud(dt);
   ctx.renderer.render(ctx.scene, ctx.camera);

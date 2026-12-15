@@ -20,6 +20,17 @@ aksen biru elektrik, tipografi sans 800 yang rapat.
 - **Experience** (canvas langit adalah produknya; UI menyingkir,
   bisa disembunyikan total dengan H) + **Operate** (panel info,
   pencarian, kontrol waktu: kepadatan informasi tinggi, kontras >= 4,5:1).
+- Permukaan bumi digambar sebagai *clipmap* tudung bola: hingga lima
+  tingkat konsentris di radius badan asli, rasio lebar ~3,2x, dari kaki
+  pengamat sampai melewati horizon. Tingkat luar opak dan menulis depth
+  (siluet limb), tingkat dalam memudar di tepi agar peralihan resolusi
+  tidak pernah tampak sebagai garis. Tekstur detail dimuat bertahap dan
+  patch lama tetap tampil sampai penggantinya siap, jadi tidak ada lubang
+  hitam atau kedipan saat berjalan, menoleh, atau mengubah ketinggian.
+- Langit POV memakai palet atmosfer per badan (Bumi, Venus, Mars, gas
+  giant, Titan) dengan kabut horizon yang menyatu ke warna langit;
+  bintang diredupkan dan orbit/sabuk asteroid disembunyikan agar langit
+  tetap bersih seperti dilihat dari permukaan.
 - Mode jet memakai HUD gelap aeronautika klasik (cyan/amber di atas
   kaca gelap) karena keterbacaan sekilas saat terbang lebih penting
   daripada identitas editorial.

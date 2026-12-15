@@ -9,24 +9,35 @@ import { fileURLToPath } from 'node:url';
  * hanya berkas terpilih yang disalin ke dist/assets.
  * Peta: nama berkas di URL "assets/<nama>" -> path sumber relatif terhadap
  * folder induk proyek (solarsistem/).
+ *
+ * Dua tingkat: `assets/<nama>` memakai berkas hi-res (assets/hi) dan
+ * `assets/lo_<nama>` memakai versi ringan (assets/lo). Peta normal hanya
+ * tersedia di resolusi 2k dan dipakai bersama oleh kedua tingkat.
  */
 const ASSET_MAP: Record<string, string> = {};
-const PLANET_FILES = [
+const SURFACE_FILES = [
   'mercury.jpg', 'venus.jpg', 'mars.jpg', 'jupiter.jpg', 'saturn.jpg', 'uranus.jpg', 'neptune.jpg',
   'moon.jpg', 'io.jpg', 'europa.jpg', 'ganymede.jpg', 'callisto.jpg', 'titan.jpg', 'rhea.jpg',
   'iapetus.jpg', 'phobos.jpg', 'deimos.jpg', 'titania.jpg', 'triton.jpg',
+  'earth_day.jpg', 'earth_night.jpg', 'earth_clouds.jpg', 'sun.jpg',
 ];
-for (const f of PLANET_FILES) ASSET_MAP[f] = `assets/lo/${f}`;
-for (const f of ['earth_day.jpg', 'earth_night.jpg', 'earth_clouds.jpg']) {
-  ASSET_MAP[`lo_${f}`] = `assets/lo/${f}`;
+for (const f of SURFACE_FILES) {
   ASSET_MAP[f] = `assets/hi/${f}`;
+  ASSET_MAP[`lo_${f}`] = `assets/lo/${f}`;
 }
-ASSET_MAP['lo_sun.jpg'] = 'assets/hi/sun.jpg';
-ASSET_MAP['sun.jpg'] = 'assets/hi/sun.jpg';
+const NORMAL_FILES = [
+  'mercury', 'mars', 'moon', 'io', 'europa', 'ganymede', 'callisto',
+  'rhea', 'iapetus', 'phobos', 'deimos', 'titania', 'triton', 'earth_day',
+];
+for (const f of NORMAL_FILES) {
+  ASSET_MAP[`${f}_normal.jpg`] = `assets/hi/${f}_normal.jpg`;
+  ASSET_MAP[`lo_${f}_normal.jpg`] = `assets/hi/${f}_normal.jpg`;
+}
 ASSET_MAP['saturn_ring.png'] = 'assets/hi/saturn_ring.png';
 // milkyway_eso_reproj.jpg adalah panorama ekuator (RA/Dec): terkalibrasi
 // empiris di sky.ts: U = 0,5−(RA−266,405)/360, baris-atas = (90−Dec)/180.
 ASSET_MAP['milkyway_eso.jpg'] = 'assets/hi/milkyway_eso_reproj.jpg';
+ASSET_MAP['lo_milkyway_eso.jpg'] = 'assets/lo/milkyway_eso_reproj.jpg';
 for (const f of ['neb_gal_lrg.png', 'neb_dif_lrg.png', 'neb_gcl_lrg.png', 'neb_ocl_lrg.png', 'neb_pnb.png']) {
   ASSET_MAP[f] = `assets/hi/${f}`;
 }
@@ -54,12 +65,6 @@ function assetPlugin(): Plugin {
         fs.createReadStream(file).pipe(res);
       });
     },
-    generateBundle() {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const bundle = (this as any).emitFile as (o: unknown) => void;
-      void bundle;
-      // penyalinan dilakukan lewat hook writeBundle di bawah (akses fs nyata)
-    },
     async writeBundle() {
       const outDir = path.resolve(here, 'dist/assets');
       fs.mkdirSync(outDir, { recursive: true });
@@ -81,7 +86,12 @@ export default defineConfig({
     host: '127.0.0.1',
   },
   build: {
-    target: 'es2022',
+    target: 'esnext',
+    minify: 'terser',
+    terserOptions: {
+      compress: { passes: 2 },
+      format: { comments: false },
+    },
     sourcemap: false,
     chunkSizeWarningLimit: 1200,
   },

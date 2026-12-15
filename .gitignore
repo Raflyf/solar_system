@@ -81,3 +81,4 @@ dist/
 .serena/
 v2/
 rust-core/target/
+.vite-dev.log

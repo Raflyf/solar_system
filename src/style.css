@@ -240,6 +240,7 @@ body.ui-hidden #btnDrawer { display: none !important; }
 .sb-scrub { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; font-weight: 600; color: var(--tx2); }
 .sb-scrub input { flex: 1; min-width: 0; }
 .sb-scrub span { color: var(--tx); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sb-source { margin: 7px 0 0; font-size: 10.5px; line-height: 1.45; color: var(--tx2); }
 #surfaceBar .panel-note { margin-left: 0; margin-right: 0; }
 
 /* ---------- status teks (tanpa kotak) ---------- */

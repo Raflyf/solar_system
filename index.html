@@ -85,7 +85,7 @@
   <div class="sb-grid">
     <label>Lintang <input id="sbLat" type="range" min="-85" max="85" step="0.1"></label><span id="sbLatVal"></span>
     <label>Bujur <input id="sbLon" type="range" min="-180" max="180" step="0.1"></label><span id="sbLonVal"></span>
-    <label>Ketinggian</label><input id="sbAlt" type="range" min="0" max="1000" value="0"><span id="sbAltVal"></span>
+    <label for="sbAlt">Ketinggian</label><input id="sbAlt" type="range" min="0" max="1000" value="0"><span id="sbAltVal"></span>
   </div>
   <div class="sb-row"><b id="sbCompass"></b><span id="sbLocalTime"></span><span id="sbSunAlt"></span></div>
   <div class="sb-scrub">
@@ -93,8 +93,9 @@
     <input id="sbScrub" type="range" min="-1000" max="1000" value="0">
     <span id="sbScrubLabel">hari ini</span>
   </div>
+  <p class="sb-source" id="sbSource"></p>
   <p class="panel-note">Seret = lihat sekeliling · roda = zoom lensa · WASD = berpindah tempat · Shift = cepat · Esc = keluar.
-  Tekstur detail: tile resmi NASA (GIBS/Trek) dan Esri World Imagery (© Esri, Maxar, Earthstar Geographics) bila tersedia, selain itu peta global NASA.</p>
+  Detail permukaan memakai citra resmi NASA (Trek) dan Esri World Imagery (© Esri, Maxar, Earthstar Geographics) bila tersedia; selain itu peta global NASA.</p>
 </div>
 
 <!-- ===================== info langit & HUD ===================== -->

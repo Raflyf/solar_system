@@ -275,6 +275,7 @@ export async function buildSky(ctx: Ctx, textures: TextureStore): Promise<SkyBui
   }));
   lines.frustumCulled = false;
   lines.renderOrder = -8;
+  lines.name = 'constellationLines';
   group.add(lines);
 
   const groups: ConstellationGroup[] = constData.groups.map((g) => {
