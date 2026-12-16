@@ -24,8 +24,10 @@ tata surya sebenarnya: bukan kartun: lalu menerbangkannya sebagai game.
   pengamat di permukaan planet/satelit mana pun dengan lat/bujur nyata,
   detail permukaan dari citra resmi Esri World Imagery (Bumi) dan
   mosaik NASA Trek (Bulan, Mars, serta tile global badan lain) bila
-  tersedia. Clipmap lima tingkat menjaga detail dekat tetap tajam tanpa
-  sambungan yang terlihat.
+  tersedia. Quadtree tile dengan zoom yang ditentukan posisi/ketinggian/
+  fov menjaga detail dekat tetap tajam tanpa tambalan persegi, dan
+  pemuatan diprioritaskan di frustum kamera tanpa mengganti tekstur saat
+  menoleh.
 - Panel peristiwa langit historis: ditunda; inti v2 adalah langit,
   planet, dan penerbangan.
 

@@ -79,18 +79,32 @@ siang/senja/malam sesuai posisi Matahari sebenarnya. Seret untuk
 melihat sekeliling, roda untuk zoom lensa, WASD untuk berpindah tempat,
 `Esc` untuk keluar.
 
-Detail permukaan dibangun sebagai **clipmap tudung bola** (hingga lima
-tingkat, rasio ~3,2x) tepat pada radius benda, bukan satu bidang datar
-yang melayang. Patch lama tetap tampil sampai tekstur pengganti siap,
-sehingga berjalan atau mengubah ketinggian tidak pernah menampilkan
-tanah kosong. Sumber citra resmi per benda:
+Detail permukaan dibangun sebagai **quadtree tile** dari piramida citra
+resmi (Esri World Imagery untuk Bumi; WMTS 2:1 NASA Trek untuk benda
+lain), bukan bidang datar atau tudung clipmap. Setiap tile mengikuti
+batas lintang/bujur sumbernya tepat pada bola, sehingga tidak ada kotak
+layar atau tambalan persegi.
+
+- Tingkat zoom tile ditentukan murni oleh geometri pengamat: posisi
+  lintang/bujur, ketinggian, fov, dan kemiringan permukaan terhadap garis
+  pandang. Arah pandang hanya memprioritaskan tile mana yang dimuat lebih
+  dulu; menoleh ke atas/bawah tidak pernah mengganti tekstur yang sudah
+  tampil.
+- Sebuah quad baru dipakai setelah keempat anaknya siap; selama menunggu,
+  induknya tetap tampil. Tidak ada alpha-fade, z-fighting, lubang hitam,
+  atau kedipan.
+- Tepi tile memakai rok (skirt) keliling dan pita peta global 360° sedikit
+  di bawah permukaan sebagai penutup celah. Pita itu juga menjadi
+  satu-satunya permukaan untuk benda tanpa sumber tile.
+- Ketinggian awal tiap benda disesuaikan dengan resolusi sumbernya agar
+  citra tidak langsung tampak sebagai pembesaran ekstrem.
+
+Sumber citra resmi per benda:
 
 | Benda | Sumber detail |
 | --- | --- |
-| Bumi | Esri World Imagery (tile Web Mercator, ~1 m/px) |
-| Bulan | NASA LRO WAC 303 ppd (ArcGIS ImageServer, ~100 m/px) |
-| Mars | NASA Mars Viking MDIM21 232 m (ImageServer) |
-| Merkurius, Venus, Io, Europa, Ganymede, Rhea, Iapetus, Phobos, Titan | peta global NASA Trek (tile WMTS) |
+| Bumi | Esri World Imagery (tile Web Mercator, hingga z18) |
+| Bulan, Mars, Merkurius, Venus, Io, Europa, Ganymede, Rhea, Iapetus, Phobos, Titan | NASA Trek WMTS 2:1 (maks. zoom sesuai mosaik) |
 | Benda lain | peta global NASA yang sama dengan bola planetnya |
 
 Tidak ada tekstur karangan/prosedural di permukaan mana pun: bila tile
