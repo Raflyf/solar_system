@@ -93,11 +93,21 @@ layar atau tambalan persegi.
 - Sebuah quad baru dipakai setelah keempat anaknya siap; selama menunggu,
   induknya tetap tampil. Tidak ada alpha-fade, z-fighting, lubang hitam,
   atau kedipan.
+- Setiap tile memakai jumlah segmen grid yang sama di semua tingkat zoom,
+  sehingga titik tepi anak yang berukuran setengah lebar selalu memuat
+  titik tepi induknya: tidak ada T-junction maupun garis terang di batas
+  LOD.
+- Warna tile detail memudar mulus ke peta global seiring jarak kamera
+  (bukan seiring arah pandang), jadi batas antartile di kejauhan dan
+  cakrawala tidak tampak sebagai kotak dengan warna berbeda.
 - Tepi tile memakai rok (skirt) keliling dan pita peta global 360° sedikit
-  di bawah permukaan sebagai penutup celah. Pita itu juga menjadi
-  satu-satunya permukaan untuk benda tanpa sumber tile.
+  di bawah permukaan sebagai penutup celah dan satu-satunya permukaan untuk
+  benda tanpa sumber tile. Fragmen di sisi jauh cakrawala sejati bola
+  dibuang di shader, sehingga siluet planet selalu mulus tanpa potongan
+  tile yang mengambang di atas cakrawala.
 - Ketinggian awal tiap benda disesuaikan dengan resolusi sumbernya agar
-  citra tidak langsung tampak sebagai pembesaran ekstrem.
+  citra tidak langsung tampak sebagai pembesaran ekstrem. Laju WASD naik
+  mengikuti ketinggian (dekat tanah lambat, di orbit cepat); Shift 6x.
 
 Sumber citra resmi per benda:
 

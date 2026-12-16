@@ -26,9 +26,12 @@ aksen biru elektrik, tipografi sans 800 yang rapat.
   selama menunggu. Tidak ada alpha-fade, jadi tidak ada garis sambungan
   atau kedipan. Zoom tile ditentukan posisi pengamat, ketinggian, fov, dan
   kemiringan permukaan; arah pandang hanya memprioritaskan pemuatan di
-  frustum, tidak pernah menukar tekstur yang sudah tampil. Rok keliling
-  tile dan pita peta global 360° di bawahnya menutup celah T-junction,
-  sementara benda tanpa sumber tile memakai pita global itu saja.
+  frustum, tidak pernah menukar tekstur yang sudah tampil. Semua tingkat
+  zoom memakai segmen grid tile yang sama sehingga batas induk-anak bebas
+  T-junction, dan warna tile memudar ke peta global seiring jarak kamera
+  agar batas LOD di kejauhan tidak tampak sebagai kotak. Rok keliling tile
+  dan pita peta global 360° di bawahnya menutup celah, sementara fragmen di
+  sisi jauh cakrawala sejati dibuang di shader agar siluet planet mulus.
 - Langit POV memakai palet atmosfer per badan (Bumi, Venus, Mars, gas
   giant, Titan) dengan kabut horizon yang menyatu ke warna langit;
   bintang diredupkan dan orbit/sabuk asteroid disembunyikan agar langit

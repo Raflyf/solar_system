@@ -39,6 +39,8 @@ export class CameraController {
   private pointers = new Map<number, { x: number; y: number }>();
   private pinchDist = 0;
   private lastTapT = 0;
+  private lastTapX = -999;
+  private lastTapY = -999;
   private downT = 0;
   /** pointer-lock mouse steering (mode jet): gerakkan mouse tanpa klik tahan */
   mouseSteerOn = false;
@@ -92,6 +94,10 @@ export class CameraController {
     const cv = this.canvas;
 
     cv.addEventListener('pointerdown', (e) => {
+      // Klik ke scene mengembalikan fokus keyboard dari slider/select ke
+      // canvas, sehingga WASD langsung berfungsi lagi setelah memakai UI.
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body && active !== cv) active.blur();
       if (ctx.jet?.flying && this.mouseSteerOn && document.pointerLockElement !== cv) {
         this.requestLock();
       }
@@ -162,11 +168,14 @@ export class CameraController {
       if (this.pointers.size === 0) this.dragging = false;
       if (wasTap) {
         const now = performance.now();
-        if (now - this.lastTapT < 320 && cs.target && !ctx.jet?.flying) {
-          this.focusBody(null); // ketuk dua kali: lepas fokus
+        const nearLast = Math.hypot(e.clientX - this.lastTapX, e.clientY - this.lastTapY) < 36;
+        if (now - this.lastTapT < 320 && nearLast && cs.target && !ctx.jet?.flying) {
+          this.focusBody(null); // ketuk dua kali di tempat sama: lepas fokus
           this.lastTapT = 0;
         } else {
           this.lastTapT = now;
+          this.lastTapX = e.clientX;
+          this.lastTapY = e.clientY;
           this.pickAt(e.clientX, e.clientY);
         }
       }
@@ -277,11 +286,18 @@ export class CameraController {
     ctx.camera.updateMatrixWorld();
     const ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, ctx.camera);
+    const sf = this.surface;
+    const dip = sf.active ? Math.acos(clampf(1 / (1 + sf.altFrac), -1, 1)) : 0;
+    const belowHorizon = (b: RuntimeBody): boolean => {
+      if (!sf.active) return false;
+      _tmp.copy(b.absPos).sub(ctx.cameraState.pos).normalize();
+      return Math.asin(clampf(_tmp.dot(sf.zenith), -1, 1)) < -dip;
+    };
     const hits = ray.intersectObjects(ctx.pickables, false);
     if (hits.length > 0) {
       const id = hits[0].object.userData['bodyId'] as string;
       const b = ctx.bodies.find((x) => x.id === id);
-      if (b) { this.focusBody(b); return; }
+      if (b && !belowHorizon(b)) { this.focusBody(b); return; }
     }
     // benda jauh hanya tampil sebagai penanda beberapa piksel: cari dari arah klik
     const arahKlik = new THREE.Vector3(ndc.x, ndc.y, 0.5).unproject(ctx.camera).sub(ctx.camera.position).normalize();
@@ -290,6 +306,7 @@ export class CameraController {
     let bestAngle = tolDeg * DEG;
     for (const b of ctx.bodies) {
       if (b.kind === 'sun') continue;
+      if (belowHorizon(b)) continue;
       _tmp.copy(b.absPos).sub(ctx.cameraState.pos);
       const d = _tmp.length();
       if (d < 1e-9) continue;
@@ -312,6 +329,8 @@ export class CameraController {
     const ctx = this.ctx;
     const stars = ctx.skyStars;
     if (!stars || !stars.length) return null;
+    const sf = this.surface;
+    const dip = sf.active ? Math.acos(clampf(1 / (1 + sf.altFrac), -1, 1)) : 0;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width === 0) return null;
     ctx.camera.updateMatrixWorld();
@@ -321,6 +340,9 @@ export class CameraController {
     let bestScore = Infinity;
     for (const s of stars) {
       if (s.dir.dot(camFwd) < 0.72) continue; // di luar ~44° dari pusat pandangan
+      // Di POV bintang di bawah cakrawala tertutup tanah; jangan tampilkan
+      // tooltip atau pilih bintang yang tidak terlihat.
+      if (sf.active && Math.asin(clampf(s.dir.dot(sf.zenith), -1, 1)) < -dip) continue;
       v.copy(s.dir).multiplyScalar(830000).project(ctx.camera);
       if (v.z > 1) continue;
       const px = ((v.x + 1) / 2) * rect.width + rect.left;
@@ -335,9 +357,10 @@ export class CameraController {
   }
 
   /* ---------------- fokus & transisi ---------------- */
-  focusBody(body: RuntimeBody | null): void {
+  focusBody(body: RuntimeBody | null, fromTour = false): void {
     const ctx = this.ctx;
     const cs = ctx.cameraState;
+    if (!fromTour) this.stopTour();
     if (body && ctx.jet?.flying) {
       ctx.jet.setDestination(body);
       return;
@@ -376,9 +399,9 @@ export class CameraController {
     this.cb.onFocus(body);
   }
 
-  viewMoonSystem(body: RuntimeBody): void {
+  viewMoonSystem(body: RuntimeBody, fromTour = false): void {
     const cs = this.ctx.cameraState;
-    this.focusBody(body);
+    this.focusBody(body, fromTour);
     if (cs.target === body) {
       let farthest = 0;
       for (const m of this.ctx.bodies) {
@@ -437,8 +460,8 @@ export class CameraController {
     }
     const b = ctx.findBody(key);
     if (b) {
-      this.focusBody(b);
-      if (key === 'earth') this.viewMoonSystem(b);
+      this.focusBody(b, true);
+      if (key === 'earth') this.viewMoonSystem(b, true);
     }
   }
   private updateTour(dt: number): void {
@@ -459,7 +482,19 @@ export class CameraController {
     if (!this.surface.active) return;
     const body = this.surface.exit();
     this.cb.onSurface(false, null);
-    if (restoreFocus && body) this.focusBody(body);
+    if (restoreFocus && body) {
+      this.focusBody(body);
+      const cs = this.ctx.cameraState;
+      if (cs.target === body) {
+        // Keluar POV harus kembali ke orbit dekat benda itu, bukan ke
+        // bingkai seluruh sistem satelit (auto-fit akan menarik kamera
+        // sampai satelit terjauh masuk layar).
+        cs.followAutoFit = false;
+        cs.userZoomed = true;
+        cs.followDist = body.radiusKm * (body.ringMesh ? 6 : 3.4);
+        cs.followPitch = 0.32;
+      }
+    }
   }
 
   /** Muat ulang tekstur POV setelah tingkat kualitas diganti. */

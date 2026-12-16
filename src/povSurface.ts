@@ -34,11 +34,15 @@ const SURFACE_VERT = [
   'varying vec2 vUv;',
   'varying vec3 vNormalW;',
   'varying vec3 vPosW;',
+  'varying vec3 vPosL;',
+  'varying vec3 vCenterW;',
   'void main() {',
   '  vUv = uv;',
+  '  vPosL = position;',
   '  vNormalW = normalize(mat3(modelMatrix) * normal);',
   '  vec4 wp = modelMatrix * vec4(position, 1.0);',
   '  vPosW = wp.xyz;',
+  '  vCenterW = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;',
   '  gl_Position = projectionMatrix * viewMatrix * wp;',
   '  #include <logdepthbuf_vertex>',
   '}',
@@ -49,8 +53,10 @@ const SURFACE_FRAG = [
   '#include <logdepthbuf_pars_fragment>',
   'uniform sampler2D uDay;',
   'uniform sampler2D uNormal;',
+  'uniform sampler2D uGlobal;',
   'uniform vec2 uDayOff;',
   'uniform vec2 uDayRep;',
+  'uniform float uGlobalMix;',
   'uniform vec3 uSunPos;',
   'uniform vec3 uHazeColor;',
   'uniform float uUseLocal;',
@@ -65,6 +71,8 @@ const SURFACE_FRAG = [
   'varying vec2 vUv;',
   'varying vec3 vNormalW;',
   'varying vec3 vPosW;',
+  'varying vec3 vPosL;',
+  'varying vec3 vCenterW;',
   '',
   'float h31(vec3 p) {',
   '  p = fract(p * 0.1031);',
@@ -90,26 +98,43 @@ const SURFACE_FRAG = [
   '',
   'void main() {',
   '  #include <logdepthbuf_fragment>',
+  '  vec3 pn = normalize(vPosL);',
+  '  vec2 uvEq = vec2(',
+  '    fract(atan(pn.z, -pn.x) * 0.1591549431),',
+  '    0.5 + asin(clamp(pn.y, -1.0, 1.0)) * 0.3183098862);',
+  // Batas cakrawala sejati bola: fragmen di sisi jauh lengkung (termasuk
+  // segitiga chord tessellasi yang menjorok) dibuang agar siluet halus dan
+  // tidak ada potongan tile yang mengambang di atas cakrawala.
+  '  vec3 nW = normalize(vPosW - vCenterW);',
+  '  if (dot(nW, cameraPosition - vPosW) <= 0.0) discard;',
   '  vec2 uv = uUseLocal > 0.5 ? vUv : vUv * uDayRep + uDayOff;',
+  '  float camD = length(vPosW - cameraPosition);',
   '  vec3 albedo = texture2D(uDay, uv).rgb;',
+  '  float globalMix = 0.0;',
+  '  if (uGlobalMix > 0.001) {',
+  // Citra tile pada zoom berbeda punya warna laut/atmosfer berbeda.
+  // Campur ke peta global seiring jarak agar batas zoom tidak tampak
+  // sebagai kotak persegi, tanpa menghilangkan detail dekat.
+  '    globalMix = smoothstep(0.0025, 0.018, camD / max(uRadius, 1e-5)) * uGlobalMix;',
+  '    albedo = mix(albedo, texture2D(uGlobal, uvEq).rgb, globalMix);',
+  '  }',
   '  vec3 Ng = normalize(vNormalW);',
   '  vec3 N = Ng;',
   '  if (uHasNormal > 0.5) {',
-  '    vec2 uvG = vUv * uDayRep + uDayOff;',
   '    vec3 ref = abs(Ng.y) > 0.985 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);',
   '    vec3 T = normalize(cross(ref, Ng));',
   '    vec3 B = cross(Ng, T);',
-  '    vec3 nm = texture2D(uNormal, uvG).xyz * 2.0 - 1.0;',
+  '    vec3 nm = texture2D(uNormal, uvEq).xyz * 2.0 - 1.0;',
   '    nm.xy *= uBump;',
   '    N = normalize(T * nm.x + B * nm.y + Ng * max(nm.z, 0.35));',
   '  }',
   '  // butir halus dekat kamera: menutupi pembesaran tekstur sumber terbatas',
-  '  float camD = length(vPosW - cameraPosition);',
   '  float nearFade = 1.0 - smoothstep(0.0035, 0.012, camD / max(uRadius, 1e-5));',
-  '  if (uGrain > 0.0 && nearFade > 0.01) {',
+  '  float grainEdge = smoothstep(0.0, 0.06, min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y)));',
+  '  if (uGrain > 0.0 && nearFade > 0.01 && grainEdge > 0.0) {',
   '    vec3 gp = vec3(vUv * 640.0, uGrainSeed);',
   '    float g = vnoise(gp) * 0.55 + vnoise(gp * 2.63 + 9.7) * 0.45 - 0.5;',
-  '    albedo *= 1.0 + g * uGrain * nearFade * 1.8;',
+  '    albedo *= 1.0 + g * uGrain * nearFade * grainEdge * 1.8;',
   '  }',
   '  vec3 L = normalize(uSunPos - vPosW);',
   '  vec3 V = normalize(cameraPosition - vPosW);',
@@ -160,10 +185,13 @@ const shortKey = (key: string): string => {
 const MAX_INFLIGHT = 8;
 const TILE_CACHE_MAX = 320;
 const TILE_CACHE_KEEP = 220;
-/** Radius tudung fallback sedikit di bawah tile agar tidak z-fight. */
+/** Radius tudung fallback sedikit di bawah tile agar tidak z-fight dan
+ *  tetap menutup celah di bawah lengkungan tessellasi tile. */
 const FALLBACK_SINK = 2.5e-5;
 /** Rok (skirt) keliling tile sebagai fraksi radius; menutup celah T-junction. */
 const SKIRT_DROP = 1.2e-4;
+/** Jumlah segmen grid tiap tile (sama untuk semua tingkat zoom). */
+const TILE_SEG = 32;
 
 interface TileEntry {
   key: string;
@@ -321,8 +349,12 @@ function buildTileGeometry(p: TilePyramid, z: number, x: number, y: number, radi
   if (!b) return null;
   const lonDeg = b.lonMax - b.lonMin;
   const latDeg = b.latMax - b.latMin;
-  const segX = Math.max(2, Math.min(96, Math.ceil(lonDeg / 0.75)));
-  const segY = p.kind === 'merc' ? segX : Math.max(2, Math.min(96, Math.ceil(latDeg / 0.75)));
+  // Segmen tetap per tile untuk semua tingkat zoom. Anak (setengah lebar
+  // tile) otomatis punya titik tepi dua kali lebih rapat yang memuat semua
+  // titik tepi induknya, sehingga tidak ada T-junction / garis terang di
+  // batas LOD.
+  const segX = TILE_SEG;
+  const segY = TILE_SEG;
   const merc = p.kind === 'merc';
   const yTop = merc ? mercatorY(b.latMax) : 0;
   const yBot = merc ? mercatorY(b.latMin) : 0;
@@ -333,12 +365,14 @@ function buildTileGeometry(p: TilePyramid, z: number, x: number, y: number, radi
   });
 }
 
-/** Pita lintang penuh 360° untuk tudung fallback peta global. */
-function buildBandGeometry(latMin: number, latMax: number, radius: number): THREE.BufferGeometry {
-  const segX = 256;
-  const segY = Math.max(6, Math.min(48, Math.ceil((latMax - latMin) / 1.0)));
+/** Bola/pita lintang 360° untuk tudung fallback peta global. */
+function buildBandGeometry(
+  latMin: number, latMax: number, radius: number, segX = 256, segY = 0,
+): THREE.BufferGeometry {
+  const sx = Math.max(8, segX);
+  const sy = segY > 0 ? Math.max(3, segY) : Math.max(6, Math.min(48, Math.ceil((latMax - latMin) / 1.0)));
   const latDeg = latMax - latMin;
-  return buildPatch(segX, segY, radius, 0, (u, v, rad, out) => {
+  return buildPatch(sx, sy, radius, 0, (u, v, rad, out) => {
     sphereVertex(latMin + latDeg * v, -180 + 360 * u, rad, out);
   });
 }
@@ -371,7 +405,7 @@ export class SurfacePOV {
   private lastTreeAt = 0;
   private gen = 0;
   private fallback: {
-    mesh: THREE.Mesh; mat: THREE.ShaderMaterial; key: string;
+    mesh: THREE.Mesh; mat: THREE.ShaderMaterial;
   } | null = null;
   private lastAlt = -1;
   private belt: THREE.Object3D | null = null;
@@ -537,6 +571,18 @@ export class SurfacePOV {
     const cs = ctx.cameraState;
     const keys = ctx.keys;
 
+    // Nilai dari input/debug tidak boleh membuat basis kamera NaN.
+    if (!Number.isFinite(this.lat)) this.lat = 0;
+    if (!Number.isFinite(this.lon)) this.lon = 0;
+    if (!Number.isFinite(this.altFrac)) this.altFrac = 0.0004;
+    if (!Number.isFinite(this.fov)) this.fov = 55;
+    if (!Number.isFinite(this.az)) this.az = 0;
+    if (!Number.isFinite(this.el)) this.el = -0.06;
+    this.lat = clampf(this.lat, -85, 85);
+    this.lon = ((this.lon + 540) % 360) - 180;
+    this.altFrac = Math.max(1e-6, this.altFrac);
+    this.fov = clampf(this.fov, 0.05, 70);
+
     const maxHalf = Math.max(0.01, (89 - Math.abs(this.lat)) * DEG);
     this.altLimit = Math.min(0.5, 1 / Math.cos(maxHalf / 1.12) - 1);
     if (this.altFrac > this.altLimit) this.altFrac = this.altLimit;
@@ -559,9 +605,11 @@ export class SurfacePOV {
     }
 
     if (dt > 0) {
-      const altKm = this.altFrac * body.realRadiusKm;
-      const speed = Math.max(120, altKm * 3) * (keys['ShiftLeft'] || keys['ShiftRight'] ? 10 : 1);
-      const perSec = (speed / (body.realRadiusKm * 1000)) * (180 / Math.PI);
+      // Laju sudut permukaan naik bersama ketinggian: dekat tanah tetap
+      // terasa lambat, di orbit cepat. Satuan langsung derajat/detik.
+      const degPerSec = (0.25 + this.altFrac * 6.0)
+        * (keys['ShiftLeft'] || keys['ShiftRight'] ? 6 : 1);
+      const perSec = degPerSec;
       let dLat = 0, dLon = 0;
       if (keys['KeyW']) dLat += 1;
       if (keys['KeyS']) dLat -= 1;
@@ -652,7 +700,7 @@ export class SurfacePOV {
     }
     const horizonUnits = body.radiusKm * Math.sin(Math.acos(1 / (1 + this.altFrac)));
     const hazeK = hasAtmo
-      ? Math.min(4000, (1.6 * (HAZE_SCALE[shortKey(body.key)] ?? 1)) / Math.max(1e-5, horizonUnits)) * airDensity
+      ? Math.min(4000, (2.35 * (HAZE_SCALE[shortKey(body.key)] ?? 1)) / Math.max(1e-5, horizonUnits)) * airDensity
       : 0;
     const applyFog = (mat: THREE.ShaderMaterial | null | undefined) => {
       if (!mat?.uniforms['uHazeStrength']) return;
@@ -669,7 +717,7 @@ export class SurfacePOV {
   /*  Material & fallback cap                                            */
   /* ------------------------------------------------------------------ */
 
-  private makeMaterial(tex: THREE.Texture | null, box: LonLatBox, local: boolean): THREE.ShaderMaterial {
+  private makeMaterial(tex: THREE.Texture | null, local: boolean): THREE.ShaderMaterial {
     const body = this.body!;
     const bm = body.material;
     const globalDay = bm?.uniforms['uDay']?.value as THREE.Texture | undefined;
@@ -679,16 +727,16 @@ export class SurfacePOV {
     const rocky = !body.def || (!body.def.atmo && body.name !== 'Titan');
     const hasTiles = !!this.pyramid;
     const grain = (rocky ? 0.05 : 0.008) * (hasTiles ? 0.7 : 1);
-    const spanLon = box.lonMax - box.lonMin;
-    const spanLat = box.latMax - box.latMin;
-    const off = new THREE.Vector2((box.lonMin + 180) / 360, (box.latMin + 90) / 180);
-    const rep = new THREE.Vector2(spanLon / 360, Math.max(1e-5, spanLat / 180));
     return new THREE.ShaderMaterial({
       uniforms: {
         uDay: { value: tex ?? globalDay ?? null },
         uNormal: { value: normal ?? globalDay ?? null },
-        uDayOff: { value: off },
-        uDayRep: { value: rep },
+        uGlobal: { value: globalDay ?? null },
+        uDayOff: { value: new THREE.Vector2(0, 0) },
+        uDayRep: { value: new THREE.Vector2(1, 1) },
+        // Tile detail memudar ke peta global saat jauh, sehingga batas
+        // ubin antar zoom tidak tampak sebagai kotak berwarna berbeda.
+        uGlobalMix: { value: tex && globalDay && tex !== globalDay ? 1 : 0 },
         uSunPos: { value: this.ctx.sunRenderPos },
         uHazeColor: { value: new THREE.Color(0x000000) },
         uUseLocal: { value: local ? 1 : 0 },
@@ -711,36 +759,26 @@ export class SurfacePOV {
     });
   }
 
-  /** Pita peta global setinggi cap di sekitar lintang pengamat; selalu ada
-   *  di bawah tile (radius sedikit lebih kecil) sebagai penutup celah dan
-   *  satu-satunya permukaan untuk benda tanpa sumber tile. */
+  /** Bola peta global penuh di bawah tile: menutup celah antartile dan
+   *  menjadi satu-satunya permukaan untuk benda tanpa sumber tile.
+   *  Fragmen di luar cakrawala sejati dibuang di shader sehingga siluet
+   *  planet selalu mulus. */
   private updateFallback(): void {
     const body = this.body;
     if (!body) return;
-    const horizonDeg = Math.acos(clampf(1 / (1 + this.altFrac), -1, 1)) / DEG;
-    const capDeg = Math.min(89.6, horizonDeg * 1.12 + 0.6);
-    // Kuantisasi 0.25° agar geometri tidak dibangun ulang tiap frame saat bergerak.
-    const q = 0.25;
-    const latMin = Math.max(-90, Math.floor((this.lat - capDeg) / q) * q);
-    const latMax = Math.min(90, Math.ceil((this.lat + capDeg) / q) * q);
-    const key = `${latMin.toFixed(2)},${latMax.toFixed(2)}`;
-    this.patchSpan = Math.max(0.002, latMax - latMin);
-    if (this.fallback && this.fallback.key === key) return;
-    if (this.fallback) {
-      const m = this.fallback.mesh;
-      m.parent?.remove(m);
-      m.geometry.dispose();
-      this.fallback.mat.dispose();
-      this.fallback = null;
-    }
-    const radius = body.radiusKm * (1 - FALLBACK_SINK);
-    const geo = buildBandGeometry(latMin, latMax, radius);
-    const mat = this.makeMaterial(null, { latMin, latMax, lonMin: -180, lonMax: 180 }, false);
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.frustumCulled = false;
-    mesh.renderOrder = -10;
-    body.spin.add(mesh);
-    this.fallback = { mesh, mat, key };
+    if (this.fallback) return;
+    const hasTiles = !!this.pyramid;
+    const underGeo = buildBandGeometry(
+      -90, 90, body.radiusKm * (1 - FALLBACK_SINK),
+      hasTiles ? 192 : 320, hasTiles ? 96 : 160,
+    );
+    const underMat = this.makeMaterial(null, false);
+    const underMesh = new THREE.Mesh(underGeo, underMat);
+    underMesh.frustumCulled = false;
+    underMesh.renderOrder = -12;
+    body.spin.add(underMesh);
+    this.fallback = { mesh: underMesh, mat: underMat };
+    this.patchSpan = 180;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1067,11 +1105,10 @@ export class SurfacePOV {
     const body = this.body;
     const p = this.pyramid;
     if (!body || !p || !e.texture) return;
-    const box = tileBounds(p, e.z, e.x, e.y);
-    if (!box) return;
+    if (!tileBounds(p, e.z, e.x, e.y)) return;
     const geo = buildTileGeometry(p, e.z, e.x, e.y, body.radiusKm);
     if (!geo) { e.texture.dispose(); e.texture = null; e.state = 'failed'; return; }
-    const mat = this.makeMaterial(e.texture, box, true);
+    const mat = this.makeMaterial(e.texture, true);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false;
     mesh.visible = false;

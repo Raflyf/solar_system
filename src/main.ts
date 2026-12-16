@@ -594,6 +594,10 @@ function setupSurfaceBarFor(body: RuntimeBody): void {
     latEl.value = String(controller.surface.lat);
     lonEl.value = String(controller.surface.lon);
   }
+  // Slider waktu POV selalu relatif terhadap saat masuk permukaan.
+  scrubAnchor = ctx.app.days;
+  $<HTMLInputElement>('sbScrub').value = '0';
+  $('sbScrubLabel').textContent = 'hari ini';
 }
 
 function updateSurfaceBar(): void {
@@ -639,20 +643,22 @@ function wireSurfaceBarOnce(): void {
   const presetSel = $<HTMLSelectElement>('sbPreset');
   presetSel.addEventListener('change', () => {
     if (!controller?.surface.active) return;
-    const [lat, lon] = presetSel.value.split(',').map(Number);
-    controller.surface.lat = lat;
-    controller.surface.lon = lon;
+    const [latRaw, lonRaw] = presetSel.value.split(',').map(Number);
+    if (!Number.isFinite(latRaw) || !Number.isFinite(lonRaw)) return;
+    controller.surface.lat = clampf(latRaw, -85, 85);
+    controller.surface.lon = ((lonRaw + 540) % 360) - 180;
   });
   $<HTMLInputElement>('sbLat').addEventListener('input', (e) => {
-    if (controller?.surface.active) controller.surface.lat = Number((e.target as HTMLInputElement).value);
+    const v = Number((e.target as HTMLInputElement).value);
+    if (controller?.surface.active && Number.isFinite(v)) controller.surface.lat = clampf(v, -85, 85);
   });
   $<HTMLInputElement>('sbLon').addEventListener('input', (e) => {
-    if (controller?.surface.active) controller.surface.lon = Number((e.target as HTMLInputElement).value);
+    const v = Number((e.target as HTMLInputElement).value);
+    if (controller?.surface.active && Number.isFinite(v)) controller.surface.lon = ((v + 540) % 360) - 180;
   });
   $<HTMLInputElement>('sbAlt').addEventListener('input', (e) => {
-    if (controller?.surface.active) {
-      controller.surface.altFrac = sliderToAlt(Number((e.target as HTMLInputElement).value));
-    }
+    const v = Number((e.target as HTMLInputElement).value);
+    if (controller?.surface.active && Number.isFinite(v)) controller.surface.altFrac = sliderToAlt(v);
   });
   $('sbExit').addEventListener('click', () => controller?.exitSurface(true));
   const sbScrub = $<HTMLInputElement>('sbScrub');
@@ -660,19 +666,28 @@ function wireSurfaceBarOnce(): void {
     const v = Number(sbScrub.value) / 1000;
     const off = Math.sign(v) * (Math.exp(Math.abs(v) * Math.log(73001)) - 1);
     ctx.app.days = scrubAnchor + off;
-    const a = Math.abs(off);
-    $('sbScrubLabel').textContent = a < 0.05 ? 'hari ini'
-      : a < 1 ? `${off.toFixed(0).replace('-', '−')} hari`
-      : `${(off / 365.25).toFixed(1).replace('-', '−').replace('.', ',')} tahun`;
+    $('sbScrubLabel').textContent = scrubText(off);
   });
   sbScrub.addEventListener('pointerdown', () => { scrubbing = true; });
   window.addEventListener('pointerup', () => { scrubbing = false; });
+  // Setelah slider/select dilepas, kembalikan fokus agar WASD bekerja.
+  for (const id of ['sbPreset', 'sbLat', 'sbLon', 'sbAlt', 'sbScrub']) {
+    $(id).addEventListener('change', (e) => (e.target as HTMLElement).blur());
+  }
   $('btnSurface').addEventListener('click', () => {
     const b = currentInfoBody ?? ctx.cameraState.target;
     if (!b || !controller || b.kind === 'sun') return;
     const def = defaultSurfaceLatLon(b);
     controller.enterSurface(b, def[0], def[1]);
   });
+}
+
+function scrubText(off: number): string {
+  const a = Math.abs(off);
+  if (a < 0.05) return 'hari ini';
+  if (a < 1) return `${(off * 24).toFixed(0).replace('-', '−')} jam`;
+  if (a < 400) return `${off.toFixed(0).replace('-', '−')} hari`;
+  return `${(off / 365.25).toFixed(1).replace('-', '−').replace('.', ',')} tahun`;
 }
 
 let scrubbing = false;
@@ -702,20 +717,34 @@ function wireUI(): void {
   });
   btnToggle('btnStarNames', app.starNamesOn, (on) => { app.starNamesOn = on; });
 
-  const qBtn = $('btnQuality');
+  const qBtn = $<HTMLButtonElement>('btnQuality');
+  let qualityBusy = false;
   qBtn.addEventListener('click', async () => {
-    if (!planetsBuild || !textures || !sky) return;
-    const next = app.qualityTier === 'hi' ? 'lo' : 'hi';
-    app.qualityTier = next;
-    qBtn.textContent = next === 'hi' ? 'Kualitas: Tinggi' : 'Kualitas: Ringan';
-    await planetsBuild.setQuality(next);
-    controller?.refreshSurface();
-    const mwFile = 'milkyway_eso.jpg';
-    const tex = await textures.loadSprite(mwFile);
-    tex.wrapS = THREE.RepeatWrapping;
-    const mat = sky.milkyway.material as THREE.ShaderMaterial;
-    mat.uniforms['uMap']!.value = tex;
-    console.info(`[solarium] kualitas tekstur: ${next}`);
+    if (qualityBusy || !planetsBuild || !textures || !sky) return;
+    qualityBusy = true;
+    qBtn.disabled = true;
+    const prev = app.qualityTier;
+    const next = prev === 'hi' ? 'lo' : 'hi';
+    qBtn.textContent = 'Memuat tekstur…';
+    try {
+      app.qualityTier = next;
+      await planetsBuild.setQuality(next);
+      controller?.refreshSurface();
+      const mwFile = 'milkyway_eso.jpg';
+      const tex = await textures.loadSprite(mwFile);
+      tex.wrapS = THREE.RepeatWrapping;
+      const mat = sky.milkyway.material as THREE.ShaderMaterial;
+      mat.uniforms['uMap']!.value = tex;
+      qBtn.textContent = next === 'hi' ? 'Kualitas: Tinggi' : 'Kualitas: Ringan';
+      console.info(`[solarium] kualitas tekstur: ${next}`);
+    } catch (err) {
+      app.qualityTier = prev;
+      qBtn.textContent = prev === 'hi' ? 'Kualitas: Tinggi' : 'Kualitas: Ringan';
+      console.warn('[solarium] ganti kualitas gagal:', err);
+    } finally {
+      qualityBusy = false;
+      qBtn.disabled = false;
+    }
   });
 
   const tourBtn = $('btnTour');
@@ -780,6 +809,7 @@ function wireUI(): void {
       : `${(x / 86400).toFixed(1).replace('.', ',')} hari/dtk`;
   };
   slider.addEventListener('input', applySlider);
+  slider.addEventListener('change', () => slider.blur());
   applySlider();
   const scrubEl = $<HTMLInputElement>('timeScrub');
   const scrubLabel = (offDays: number) => {
@@ -803,15 +833,18 @@ function wireUI(): void {
   });
   scrubEl.addEventListener('pointerdown', () => { scrubbing = true; });
   window.addEventListener('pointerup', () => { scrubbing = false; });
-  scrubEl.addEventListener('change', () => { scrubbing = false; });
+  scrubEl.addEventListener('change', () => { scrubbing = false; scrubEl.blur(); });
   $('btnNow').addEventListener('click', () => { ctx.app.days = daysNow(); resetScrub(); });
   const dateInput = $<HTMLInputElement>('dateInput');
   const nowDate = jdToDate(J2000_JD + daysNow());
   dateInput.value = nowDate.toISOString().slice(0, 10);
+  dateInput.addEventListener('change', () => dateInput.blur());
   $('btnGoDate').addEventListener('click', () => {
     if (!dateInput.value) return;
     const jd = dateToJd(new Date(`${dateInput.value}T12:00:00Z`));
+    if (!Number.isFinite(jd)) return;
     ctx.app.days = jd - J2000_JD;
+    dateInput.blur();
   });
 
   wireSearch();
