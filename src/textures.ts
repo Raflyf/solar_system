@@ -1,7 +1,8 @@
 /**
  * Pemuatan tekstur NASA/USGS dari folder assets proyek lama.
- * - Tingkat `hi` memakai berkas asli; `lo` memakai versi ringan
- *   (pemetaan nama berkas ditangani vite.config.ts saat dev/build).
+ * - `hi` memakai berkas asli 8k (assets/hi); `lo` memakai versi ringan
+ *   (assets/lo) lewat alias `lo_` di vite.config.ts.
+ * - Peta normal (relief asli NASA) dimuat terpisah tanpa color space.
  * - Bila berkas gagal dimuat, dipakai tekstur prosedural kanvas
  *   (pita warna sesuai planet): aplikasi tidak pernah gagal total.
  */
@@ -15,14 +16,11 @@ export class TextureStore {
   private anisotropy = 4;
 
   setAnisotropy(n: number): void {
-    this.anisotropy = n;
+    this.anisotropy = Math.max(1, Math.min(16, n));
   }
 
   urlFor(file: string): string {
-    if (this.tier === 'lo' && (file.startsWith('earth_') || file === 'sun.jpg')) {
-      return `assets/lo_${file}`;
-    }
-    return `assets/${file}`;
+    return this.tier === 'lo' ? `assets/lo_${file}` : `assets/${file}`;
   }
 
   /** Muat satu tekstur permukaan (wrap-U mengulang untuk jahitan bola). */
@@ -41,8 +39,31 @@ export class TextureStore {
     } catch (err) {
       console.warn(`[solarium] tekstur ${file} gagal dimuat, memakai prosedural:`, err);
       const tex = proceduralTexture(fallbackColor);
+      tex.anisotropy = this.anisotropy;
       this.cache.set(key, tex);
       return tex;
+    }
+  }
+
+  /**
+   * Peta normal NASA (OpenGL-style, equirectangular). Tidak memakai SRGB
+   * karena isinya vektor, bukan warna. Null bila tidak tersedia.
+   */
+  async loadNormal(file: string): Promise<THREE.Texture | null> {
+    const key = `${this.tier}:${file}`;
+    const hit = this.cache.get(key);
+    if (hit) return hit;
+    try {
+      const tex = await this.loader.loadAsync(this.urlFor(file));
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.anisotropy = this.anisotropy;
+      this.cache.set(key, tex);
+      return tex;
+    } catch (err) {
+      console.warn(`[solarium] peta normal ${file} tidak tersedia:`, err);
+      return null;
     }
   }
 

@@ -22,7 +22,12 @@ tata surya sebenarnya: bukan kartun: lalu menerbangkannya sebagai game.
 ## Bukan tujuan awal (kini sudah ditambahkan)
 - Mode POV permukaan (Google Earth) ditambahkan setelah rilis awal v2:
   pengamat di permukaan planet/satelit mana pun dengan lat/bujur nyata,
-  tekstur detail dari tile resmi NASA (GIBS/Trek) bila tersedia.
+  detail permukaan dari citra resmi Esri World Imagery (Bumi) dan
+  mosaik NASA Trek (Bulan, Mars, serta tile global badan lain) bila
+  tersedia. Quadtree tile dengan zoom yang ditentukan posisi/ketinggian/
+  fov menjaga detail dekat tetap tajam tanpa tambalan persegi, dan
+  pemuatan diprioritaskan di frustum kamera tanpa mengganti tekstur saat
+  menoleh.
 - Panel peristiwa langit historis: ditunda; inti v2 adalah langit,
   planet, dan penerbangan.
 

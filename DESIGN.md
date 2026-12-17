@@ -20,6 +20,25 @@ aksen biru elektrik, tipografi sans 800 yang rapat.
 - **Experience** (canvas langit adalah produknya; UI menyingkir,
   bisa disembunyikan total dengan H) + **Operate** (panel info,
   pencarian, kontrol waktu: kepadatan informasi tinggi, kontras >= 4,5:1).
+- Permukaan benda digambar sebagai **quadtree tile** piramida citra resmi:
+  setiap tile mengikuti batas lintang/bujur sumbernya pada bola. Setiap
+  tile yang direncanakan selalu punya mesh; sebelum teksturnya tiba, mesh
+  memakai tekstur leluhur terdekat atau peta global (lewat offset/repeat),
+  dan tekstur asli hanya mengganti uniform tanpa membangun ulang geometri.
+  Quad dipecah setelah keempat mesh anak siap, induk tetap tampil selama
+  menunggu; tidak ada alpha-fade, lubang, kotak hitam, atau lompatan frame.
+  Zoom ditentukan posisi pengamat, ketinggian, fov, dan kemiringan
+  permukaan; arah pandang hanya memprioritaskan pemuatan di frustum, tidak
+  pernah menukar tekstur yang sudah tampil. Segmen grid tile dibulatkan ke
+  pangkat dua (anak = separuh induk) sehingga bebas T-junction dan ringan.
+  Warna tile memudar ke peta global seiring jarak kamera agar batas LOD di
+  kejauhan tidak tampak sebagai kotak; fragmen di sisi jauh cakrawala sejati
+  (diuji pada radius permukaan, termasuk rok) dibuang di shader agar siluet
+  planet mulus.
+- Langit POV memakai palet atmosfer per badan (Bumi, Venus, Mars, gas
+  giant, Titan) dengan kabut horizon yang menyatu ke warna langit;
+  bintang diredupkan dan orbit/sabuk asteroid disembunyikan agar langit
+  tetap bersih seperti dilihat dari permukaan.
 - Mode jet memakai HUD gelap aeronautika klasik (cyan/amber di atas
   kaca gelap) karena keterbacaan sekilas saat terbang lebih penting
   daripada identitas editorial.

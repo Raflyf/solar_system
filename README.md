@@ -76,12 +76,59 @@ cocok dengan hukum bola langit dari RA/Dec referensi).
 Klik benda lalu **Berada di Permukaan**: kamera berada di titik
 lintang/bujur nyata benda itu (default Bumi: Cianjur), dengan langit
 siang/senja/malam sesuai posisi Matahari sebenarnya. Seret untuk
-melihat sekeliling, roda untuk zoom lensa, WASD untuk berpindah tempat.
-Tekstur detail permukaan memakai **tile resmi NASA**: GIBS
-Blue Marble (~250 m/px) untuk Bumi, NASA Trek untuk Mars (Viking
-232 m/px), Bulan (LRO LOLA), dan Io (Galileo 1 km/px). Benda lain
-memakai peta global NASA yang sama dengan permukaan planetnya.
-Tidak ada tekstur karangan/prosedural di permukaan mana pun.
+melihat sekeliling, roda untuk zoom lensa, WASD untuk berpindah tempat,
+`Esc` untuk keluar.
+
+Detail permukaan dibangun sebagai **quadtree tile** dari piramida citra
+resmi (Esri World Imagery untuk Bumi; WMTS 2:1 NASA Trek untuk benda
+lain), bukan bidang datar atau tudung clipmap. Setiap tile mengikuti
+batas lintang/bujur sumbernya tepat pada bola, sehingga tidak ada kotak
+layar atau tambalan persegi.
+
+- Tingkat zoom tile ditentukan murni oleh geometri pengamat: posisi
+  lintang/bujur, ketinggian, fov, dan kemiringan permukaan terhadap garis
+  pandang. Arah pandang hanya memprioritaskan tile mana yang dimuat lebih
+  dulu; menoleh ke atas/bawah tidak pernah mengganti tekstur yang sudah
+  tampil.
+- Setiap tile yang direncanakan langsung punya mesh: bila teksturnya belum
+  tiba, mesh memakai tekstur leluhur terdekat yang sudah ada (dipetakan ke
+  sub-persegi tile lewat offset/repeat) atau peta global. Tekstur asli hanya
+  mengganti uniform saat tiba, tanpa membangun ulang geometri/material,
+  sehingga tidak pernah ada lubang, kotak hitam, atau lompatan frame.
+- Sebuah quad baru dipecah ke empat anaknya setelah keempat mesh anak siap;
+  selama menunggu, induknya tetap tampil. Tidak ada alpha-fade atau
+  z-fighting. Tidak ada bola fallback di bawah tile untuk benda bertile;
+  benda tanpa sumber tile memakai satu bola peta global.
+- Segmen grid tiap tile dibulatkan ke pangkat dua dari rentang tile
+  (2x2 di zoom dalam, maks. 64x64 di akar), jadi anak selalu memakai tepat
+  separuh segmen induk: titik tepinya berimpit tanpa T-junction, sementara
+  beban geometri tetap ringan.
+- Warna tile detail memudar mulus ke peta global seiring jarak kamera
+  (bukan seiring arah pandang), jadi batas antartile di kejauhan dan
+  cakrawala tidak tampak sebagai kotak dengan warna berbeda.
+- Tepi tile memakai rok (skirt) keliling. Fragmen di sisi jauh cakrawala
+  sejati bola (diuji pada radius permukaan, termasuk rok) dibuang di shader,
+  sehingga siluet planet selalu mulus tanpa potongan tile atau bidang datar
+  yang mengambang di atas cakrawala.
+- Pemuatan tile diprioritaskan per tingkat zoom (kasar dulu agar seluruh
+  permukaan cepat bertekstur nyata), lalu tile di frustum dan terdekat
+  kamera lebih dulu; hingga 16 permintaan berjalan bersamaan.
+- Ketinggian awal tiap benda disesuaikan dengan resolusi sumbernya agar
+  citra tidak langsung tampak sebagai pembesaran ekstrem. Laju WASD naik
+  mengikuti ketinggian (dekat tanah lambat, di orbit cepat); Shift 6x.
+
+Sumber citra resmi per benda:
+
+| Benda | Sumber detail |
+| --- | --- |
+| Bumi | Esri World Imagery (tile Web Mercator, hingga z18) |
+| Bulan, Mars, Merkurius, Venus, Io, Europa, Ganymede, Rhea, Iapetus, Phobos, Titan | NASA Trek WMTS 2:1 (maks. zoom sesuai mosaik) |
+| Benda lain | peta global NASA yang sama dengan bola planetnya |
+
+Tidak ada tekstur karangan/prosedural di permukaan mana pun: bila tile
+tidak tersedia, yang dipakai adalah peta global NASA dengan offset dan
+repeat yang benar. Garis orbit dan sabuk asteroid disembunyikan selama
+POV karena keduanya lapisan skematik, bukan benda langit.
 
 ## Skala
 

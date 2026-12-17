@@ -12,8 +12,7 @@ import * as THREE from 'three';
 import { AU_KM, RAD_KM, DEG } from './astro';
 import { clampf, dirFromAngles, type Ctx, type RuntimeBody } from './state';
 import type { StarRecord } from './sky';
-import { PLANET_FRAG, PLANET_VERT } from './planets';
-import { loadPatchTexture } from './surfaceTiles';
+import { SurfacePOV } from './povSurface';
 
 const _fwd = new THREE.Vector3();
 const _right = new THREE.Vector3();
@@ -21,52 +20,12 @@ const _up = new THREE.Vector3(0, 1, 0);
 const _tmp = new THREE.Vector3();
 const _tmp2 = new THREE.Vector3();
 const _tmp3 = new THREE.Vector3();
-const _v4 = new THREE.Vector3();
-const _v5 = new THREE.Vector3();
-const _v6 = new THREE.Vector3();
-const _q1 = new THREE.Quaternion();
-const _m4 = new THREE.Matrix4();
-const _cNight = new THREE.Color(0x010208);
-const _cTwilight = new THREE.Color(0x46587a);
-const _cDay = new THREE.Color(0x7fb2e5);
-const _cHaze = new THREE.Color(0x000000);
-const _cSunset = new THREE.Color(0xe8905a);
-
-/** Warna langit siang per benda; null = vakum (selalu hitam). */
-function _daySkyColor(body: RuntimeBody): THREE.Color | null {
-  switch (body.key) {
-    case 'earth': return _cDay;
-    case 'venus': return new THREE.Color(0xc8a86a);
-    case 'mars': return new THREE.Color(0xc98a5a);
-    default: return body.name === 'Titan' ? new THREE.Color(0xc9a227) : null;
-  }
-}
 
 export interface ControlsCallbacks {
   onFocus(body: RuntimeBody | null): void;
   onTourChange(active: boolean): void;
   onStarPick(star: StarRecord): void;
   onSurface(active: boolean, body: RuntimeBody | null): void;
-}
-
-export interface SurfaceState {
-  active: boolean;
-  body: RuntimeBody | null;
-  lat: number;
-  lon: number;
-  az: number;
-  el: number;
-  fov: number;
-  altFrac: number;
-  patch: THREE.Mesh | null;
-  patchLat: number;
-  patchLon: number;
-  patchBody: RuntimeBody | null;
-  patchGen: number;
-  patchSpan: number;
-  sunAltDeg: number;
-  zenith: THREE.Vector3;
-  sunDir: THREE.Vector3;
 }
 
 const TOUR_KEYS = ['system', 'earth', 'mars', 'belt', 'jupiter', 'saturn', 'neptune', 'sun'];
@@ -80,19 +39,18 @@ export class CameraController {
   private pointers = new Map<number, { x: number; y: number }>();
   private pinchDist = 0;
   private lastTapT = 0;
+  private lastTapX = -999;
+  private lastTapY = -999;
   private downT = 0;
   /** pointer-lock mouse steering (mode jet): gerakkan mouse tanpa klik tahan */
   mouseSteerOn = false;
-  surface: SurfaceState = {
-    active: false, body: null, lat: 0, lon: 0, az: 0, el: 0.06, fov: 55, altFrac: 0.02,
-    patch: null, patchLat: 999, patchLon: 999, patchBody: null, patchGen: 0, patchSpan: 34,
-    sunAltDeg: 0, zenith: new THREE.Vector3(0, 1, 0), sunDir: new THREE.Vector3(1, 0, 0),
-  };
+  surface: SurfacePOV;
   private lastMousePos: { x: number; y: number } | null = null;
   private lastHoverT = 0;
   private hoverTip: HTMLDivElement | null = null;
 
   constructor(private ctx: Ctx, private canvas: HTMLCanvasElement, private cb: ControlsCallbacks) {
+    this.surface = new SurfacePOV(ctx);
     this.bindKeyboard();
     this.bindPointer();
   }
@@ -136,6 +94,10 @@ export class CameraController {
     const cv = this.canvas;
 
     cv.addEventListener('pointerdown', (e) => {
+      // Klik ke scene mengembalikan fokus keyboard dari slider/select ke
+      // canvas, sehingga WASD langsung berfungsi lagi setelah memakai UI.
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body && active !== cv) active.blur();
       if (ctx.jet?.flying && this.mouseSteerOn && document.pointerLockElement !== cv) {
         this.requestLock();
       }
@@ -189,7 +151,7 @@ export class CameraController {
       if (this.surface.active) {
         const sens = 0.0032 * clampf(this.surface.fov / 50, 0.02, 1);
         this.surface.az -= dx * sens;
-        this.surface.el = clampf(this.surface.el + dy * sens, -1.45, 1.45);
+        this.surface.el = clampf(this.surface.el - dy * sens, -1.45, 1.45);
       } else if (ctx.jet?.flying) {
         ctx.jet.drag(dx, dy);
       } else if (cs.target) {
@@ -206,11 +168,14 @@ export class CameraController {
       if (this.pointers.size === 0) this.dragging = false;
       if (wasTap) {
         const now = performance.now();
-        if (now - this.lastTapT < 320 && cs.target && !ctx.jet?.flying) {
-          this.focusBody(null); // ketuk dua kali: lepas fokus
+        const nearLast = Math.hypot(e.clientX - this.lastTapX, e.clientY - this.lastTapY) < 36;
+        if (now - this.lastTapT < 320 && nearLast && cs.target && !ctx.jet?.flying) {
+          this.focusBody(null); // ketuk dua kali di tempat sama: lepas fokus
           this.lastTapT = 0;
         } else {
           this.lastTapT = now;
+          this.lastTapX = e.clientX;
+          this.lastTapY = e.clientY;
           this.pickAt(e.clientX, e.clientY);
         }
       }
@@ -321,11 +286,18 @@ export class CameraController {
     ctx.camera.updateMatrixWorld();
     const ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, ctx.camera);
+    const sf = this.surface;
+    const dip = sf.active ? Math.acos(clampf(1 / (1 + sf.altFrac), -1, 1)) : 0;
+    const belowHorizon = (b: RuntimeBody): boolean => {
+      if (!sf.active) return false;
+      _tmp.copy(b.absPos).sub(ctx.cameraState.pos).normalize();
+      return Math.asin(clampf(_tmp.dot(sf.zenith), -1, 1)) < -dip;
+    };
     const hits = ray.intersectObjects(ctx.pickables, false);
     if (hits.length > 0) {
       const id = hits[0].object.userData['bodyId'] as string;
       const b = ctx.bodies.find((x) => x.id === id);
-      if (b) { this.focusBody(b); return; }
+      if (b && !belowHorizon(b)) { this.focusBody(b); return; }
     }
     // benda jauh hanya tampil sebagai penanda beberapa piksel: cari dari arah klik
     const arahKlik = new THREE.Vector3(ndc.x, ndc.y, 0.5).unproject(ctx.camera).sub(ctx.camera.position).normalize();
@@ -334,6 +306,7 @@ export class CameraController {
     let bestAngle = tolDeg * DEG;
     for (const b of ctx.bodies) {
       if (b.kind === 'sun') continue;
+      if (belowHorizon(b)) continue;
       _tmp.copy(b.absPos).sub(ctx.cameraState.pos);
       const d = _tmp.length();
       if (d < 1e-9) continue;
@@ -356,6 +329,8 @@ export class CameraController {
     const ctx = this.ctx;
     const stars = ctx.skyStars;
     if (!stars || !stars.length) return null;
+    const sf = this.surface;
+    const dip = sf.active ? Math.acos(clampf(1 / (1 + sf.altFrac), -1, 1)) : 0;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width === 0) return null;
     ctx.camera.updateMatrixWorld();
@@ -365,6 +340,9 @@ export class CameraController {
     let bestScore = Infinity;
     for (const s of stars) {
       if (s.dir.dot(camFwd) < 0.72) continue; // di luar ~44° dari pusat pandangan
+      // Di POV bintang di bawah cakrawala tertutup tanah; jangan tampilkan
+      // tooltip atau pilih bintang yang tidak terlihat.
+      if (sf.active && Math.asin(clampf(s.dir.dot(sf.zenith), -1, 1)) < -dip) continue;
       v.copy(s.dir).multiplyScalar(830000).project(ctx.camera);
       if (v.z > 1) continue;
       const px = ((v.x + 1) / 2) * rect.width + rect.left;
@@ -379,9 +357,10 @@ export class CameraController {
   }
 
   /* ---------------- fokus & transisi ---------------- */
-  focusBody(body: RuntimeBody | null): void {
+  focusBody(body: RuntimeBody | null, fromTour = false): void {
     const ctx = this.ctx;
     const cs = ctx.cameraState;
+    if (!fromTour) this.stopTour();
     if (body && ctx.jet?.flying) {
       ctx.jet.setDestination(body);
       return;
@@ -420,9 +399,9 @@ export class CameraController {
     this.cb.onFocus(body);
   }
 
-  viewMoonSystem(body: RuntimeBody): void {
+  viewMoonSystem(body: RuntimeBody, fromTour = false): void {
     const cs = this.ctx.cameraState;
-    this.focusBody(body);
+    this.focusBody(body, fromTour);
     if (cs.target === body) {
       let farthest = 0;
       for (const m of this.ctx.bodies) {
@@ -481,8 +460,8 @@ export class CameraController {
     }
     const b = ctx.findBody(key);
     if (b) {
-      this.focusBody(b);
-      if (key === 'earth') this.viewMoonSystem(b);
+      this.focusBody(b, true);
+      if (key === 'earth') this.viewMoonSystem(b, true);
     }
   }
   private updateTour(dt: number): void {
@@ -493,283 +472,35 @@ export class CameraController {
 
   /* ---------------- mode permukaan (POV) ---------------- */
   enterSurface(body: RuntimeBody, lat = 0, lon = 0): void {
-    const ctx = this.ctx;
-    if (!body || ctx.jet?.flying) return;
-    if (this.surface.active) this.exitSurface(false);
+    if (!body || body.kind === 'sun' || this.ctx.jet?.flying) return;
     this.stopTour();
-    const cs = ctx.cameraState;
-    cs.target = null;
-    cs.transition = null;
-    cs.vel.set(0, 0, 0);
-    const s = this.surface;
-    s.active = true;
-    s.body = body;
-    s.lat = clampf(lat, -85, 85);
-    s.lon = ((lon + 540) % 360) - 180;
-    s.az = 0;
-    s.el = 0.06;
-    s.fov = 55;
-    s.altFrac = 0.0004; // ~2,5 km di Bumi: menapak, bukan melayang jauh
-    s.patchLat = 999;
-    s.patchLon = 999;
-    if (body.atmoMesh) body.atmoMesh.visible = false;
-    this.rebuildPatch();
+    if (!this.surface.enter(body, lat, lon)) return;
     this.cb.onSurface(true, body);
-    this.updateSurface(0);
   }
 
   exitSurface(restoreFocus = true): void {
-    const ctx = this.ctx;
-    const s = this.surface;
-    if (!s.active) return;
-    const body = s.body;
-    s.active = false;
-    if (s.patch) {
-      s.patch.parent?.remove(s.patch);
-      s.patch.geometry.dispose();
-      (s.patch.userData['fallbackDay'] as THREE.Texture | undefined)?.dispose();
-      (s.patch.userData['fallbackNight'] as THREE.Texture | undefined)?.dispose();
-      (s.patch.material as THREE.Material).dispose();
-      s.patch = null;
-    }
-    if (body?.atmoMesh) body.atmoMesh.visible = true;
-    if (ctx.skyFx) {
-      ctx.skyFx.milkyway.uniforms['uOpacity']!.value = 1;
-      ctx.skyFx.starMat.uniforms['uOpacity']!.value = 1;
-    }
-    (ctx.scene.background as THREE.Color)?.set(0x010208);
-    if (body?.material?.uniforms['uHazeStrength']) {
-      body.material.uniforms['uHazeStrength']!.value = 0;
-    }
-    if (ctx.camera.fov !== 55 || ctx.camera.near !== 0.0005) {
-      ctx.camera.fov = 55;
-      ctx.camera.near = 0.0005;
-      ctx.camera.updateProjectionMatrix();
-    }
+    if (!this.surface.active) return;
+    const body = this.surface.exit();
     this.cb.onSurface(false, null);
-    if (restoreFocus && body) this.focusBody(body);
-  }
-
-  /** Span sudut patch yang dibutuhkan pandangan saat ini (derajat).
-   * Bergantung ketinggian dan zoom lensa, dengan histeresis 1,8x saat
-   * rebuild agar tekstur tidak berganti hanya karena pitch berubah. */
-  private patchSpanDeg(): number {
-    const s = this.surface;
-    const horizonDeg = (Math.acos(1 / (1 + s.altFrac)) * 180) / Math.PI;
-    const footDeg = ((2 * s.altFrac * Math.tan((s.fov * DEG) / 2)) / Math.max(0.25, Math.cos(s.el))) * (180 / Math.PI);
-    const needHorizon = s.el > -0.35;
-    return clampf(Math.max(footDeg * 2.5, needHorizon ? horizonDeg * 1.1 : 0), 0.008, 34);
-  }
-
-  private rebuildPatch(): void {
-    const ctx = this.ctx;
-    const s = this.surface;
-    const body = s.body;
-    if (!body) return;
-    if (s.patch) {
-      s.patch.parent?.remove(s.patch);
-      s.patch.geometry.dispose();
-      (s.patch.userData['fallbackDay'] as THREE.Texture | undefined)?.dispose();
-      (s.patch.userData['fallbackNight'] as THREE.Texture | undefined)?.dispose();
-      (s.patch.material as THREE.Material).dispose();
-      s.patch = null;
-    }
-    s.patchLat = s.lat;
-    s.patchLon = s.lon;
-    s.patchBody = body;
-    s.patchGen++;
-    const gen = s.patchGen;
-    // span adaptif mengikuti ketinggian & arah pandang: canvas 2048px
-    // selalu menutupi tanah yang terlihat dengan detail tile penuh
-    const spanDeg = this.patchSpanDeg();
-    s.patchSpan = spanDeg;
-    const span = spanDeg * DEG;
-    // patch selalu DI BAWAH mata pengamat (fraksi ketinggian 30% dari altFrac)
-    const R = body.radiusKm * (1 + s.altFrac * 0.3);
-    const phiC = Math.PI + s.lon * DEG;
-    const thetaC = (90 - s.lat) * DEG;
-    const thetaStart = Math.max(0.015, thetaC - span / 2);
-    const thetaLen = Math.min(span, Math.PI - 0.03 - thetaStart);
-    const geo = new THREE.SphereGeometry(R, 150, 110, phiC - span / 2, span, thetaStart, thetaLen);
-    // UV lokal 0..1 terhadap span patch (lon0 di +X, membesar ke -Z);
-    // tekstur global difallback lewat klon dengan repeat/offset yang benar.
-    const lonMin = s.lon - spanDeg / 2;
-    const latMinEff = Math.max(-90, s.lat - spanDeg / 2);
-    const latSpanEff = Math.max(0.01, Math.min(90, s.lat + spanDeg / 2) - latMinEff);
-    const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
-    const uvAttr = geo.getAttribute('uv') as THREE.BufferAttribute;
-    const v = new THREE.Vector3();
-    for (let i = 0; i < posAttr.count; i++) {
-      v.fromBufferAttribute(posAttr, i);
-      const latDeg = (Math.asin(clampf(v.y / R, -1, 1)) * 180) / Math.PI;
-      let phi = Math.atan2(v.z, -v.x);
-      if (phi < 0) phi += Math.PI * 2;
-      const lonDeg = (phi * 180) / Math.PI - 180;
-      const dLon = (((lonDeg - lonMin) % 360) + 360) % 360;
-      uvAttr.setXY(i, dLon / spanDeg, (latDeg - latMinEff) / latSpanEff);
-    }
-    uvAttr.needsUpdate = true;
-    const dayTexRaw = body.material?.uniforms['uDay']?.value as THREE.Texture | undefined;
-    const nightTexRaw = body.material?.uniforms['uNight']?.value as THREE.Texture | undefined;
-    const clonePatchTex = (srcTex: THREE.Texture | undefined): THREE.Texture | null => {
-      if (!srcTex) return null;
-      const c = srcTex.clone();
-      c.repeat.set(spanDeg / 360, latSpanEff / 180);
-      c.offset.set((lonMin + 180) / 360, (latMinEff + 90) / 180);
-      c.needsUpdate = true;
-      return c;
-    };
-    const fallbackDay = clonePatchTex(dayTexRaw);
-    const fallbackNight = body.isEarth ? clonePatchTex(nightTexRaw) : fallbackDay;
-    const mat = new THREE.ShaderMaterial({
-      uniforms: {
-        uDay: { value: fallbackDay ?? dayTexRaw ?? null },
-        uNight: { value: fallbackNight ?? fallbackDay ?? dayTexRaw ?? null },
-        uSunPos: { value: ctx.sunRenderPos },
-        uAtmoColor: { value: new THREE.Color(0x000000) },
-        uAtmoStrength: { value: 0 },
-        uSpec: { value: body.def?.spec ?? 0.01 },
-        uNightStrength: { value: body.isEarth ? 1 : 0 },
-        uCloudOnly: { value: 0 },
-        uHazeColor: { value: new THREE.Color(0x000000) },
-        uHazeStrength: { value: 0 },
-      },
-      vertexShader: PLANET_VERT,
-      fragmentShader: PLANET_FRAG,
-    });
-    const patch = new THREE.Mesh(geo, mat);
-    patch.renderOrder = 1;
-    patch.userData['fallbackDay'] = fallbackDay ?? undefined;
-    patch.userData['fallbackNight'] = fallbackNight && fallbackNight !== fallbackDay ? fallbackNight : undefined;
-    body.spin.add(patch);
-    s.patch = patch;
-    // tekstur detail dari tile NASA asli (async; gagal -> tetap peta global)
-    loadPatchTexture(body.key, body.name, body.realRadiusKm, s.lat, s.lon, spanDeg)
-      .then((tex) => {
-        if (tex && s.active && s.patchGen === gen && s.patch === patch) {
-          (patch.material as THREE.ShaderMaterial).uniforms['uDay']!.value = tex;
-          (patch.material as THREE.ShaderMaterial).uniforms['uDay']!.value.needsUpdate = true;
-        }
-      })
-      .catch(() => { /* tetap peta global */ });
-  }
-
-  private updateSurface(dt: number): void {
-    const ctx = this.ctx;
-    const cs = ctx.cameraState;
-    const s = this.surface;
-    const body = s.body!;
-    const keys = ctx.keys;
-
-    // WASD berpindah tempat di permukaan; panah kiri/kanan memutar pandangan
-    if (dt > 0) {
-      const rate = (0.5 + s.altFrac * 40) * (keys['ShiftLeft'] || keys['ShiftRight'] ? 4 : 1);
-      let dLat = 0, dLon = 0;
-      if (keys['KeyW'] || keys['ArrowUp']) dLat += 1;
-      if (keys['KeyS'] || keys['ArrowDown']) dLat -= 1;
-      if (keys['KeyD']) dLon += 1;
-      if (keys['KeyA']) dLon -= 1;
-      if (keys['ArrowLeft']) s.az -= dt * 1.4;
-      if (keys['ArrowRight']) s.az += dt * 1.4;
-      const len = Math.hypot(dLat, dLon);
-      if (len > 0) {
-        s.lat = clampf(s.lat + (dLat / len) * rate * dt, -85, 85);
-        s.lon = ((s.lon + (dLon / len) * rate * dt + 540) % 360) - 180;
-      }
-    }
-
-    body.spin.getWorldQuaternion(_q1);
-    const phi = Math.PI + s.lon * DEG;
-    const latR = s.lat * DEG;
-    // arah lokal titik pengamat dalam kerangka spin (lon0 di +X)
-    _v4.set(-Math.cos(phi) * Math.cos(latR), Math.sin(latR), Math.sin(phi) * Math.cos(latR));
-    const zenith = _v5.copy(_v4).applyQuaternion(_q1);
-    s.zenith.copy(zenith);
-    const east = _v6.set(Math.sin(phi), 0, Math.cos(phi)).applyQuaternion(_q1);
-    const north = _tmp.crossVectors(zenith, east).normalize();
-
-    cs.pos.copy(body.absPos).addScaledVector(zenith, body.radiusKm * (1 + s.altFrac));
-    cs.vel.set(0, 0, 0);
-
-    // arah pandang dari azimuth/elevasi dalam kerangka pengamat
-    const fwd = _tmp3.copy(zenith).multiplyScalar(Math.sin(s.el))
-      .addScaledVector(north, Math.cos(s.el) * Math.cos(s.az))
-      .addScaledVector(east, Math.cos(s.el) * Math.sin(s.az))
-      .normalize();
-    const right = _right.crossVectors(fwd, zenith);
-    if (right.lengthSq() < 1e-9) right.copy(east);
-    right.normalize();
-    const upCam = _tmp2.crossVectors(right, fwd).normalize();
-    _m4.makeBasis(right, upCam, _v4.copy(fwd).multiplyScalar(-1));
-    ctx.camera.position.set(0, 0, 0);
-    ctx.camera.quaternion.setFromRotationMatrix(_m4);
-    ctx.camera.up.copy(upCam);
-    ctx.worldGroup.position.copy(cs.pos).multiplyScalar(-1);
-
-    if (ctx.camera.fov !== s.fov) {
-      ctx.camera.fov = s.fov;
-      ctx.camera.updateProjectionMatrix();
-    }
-
-    const dLatC = Math.abs(s.lat - s.patchLat);
-    let dLonC = Math.abs(s.lon - s.patchLon);
-    if (dLonC > 180) dLonC = 360 - dLonC;
-    const wantedSpan = this.patchSpanDeg();
-    const spanRatio = wantedSpan / Math.max(s.patchSpan, 1e-6);
-    if (!s.patch || s.patchBody !== body || dLatC > wantedSpan * 0.35 || dLonC > wantedSpan * 0.35
-      || spanRatio > 1.8 || spanRatio < 0.55) this.rebuildPatch();
-
-    // near plane mengikuti ketinggian agar tanah di bawah tidak terpotong
-    const nearWanted = Math.max(1e-6, s.altFrac * body.radiusKm * 0.05);
-    if (Math.abs(ctx.camera.near - nearWanted) > nearWanted * 0.5) {
-      ctx.camera.near = nearWanted;
-      ctx.camera.updateProjectionMatrix();
-    }
-
-    // langit siang/senja/malam dari ketinggian Matahari di pengamat
-    const sunDir = _v4.set(0, 0, 0).sub(body.absPos).normalize();
-    s.sunDir.copy(sunDir);
-    const sunAlt = (Math.asin(clampf(zenith.dot(sunDir), -1, 1)) * 180) / Math.PI;
-    s.sunAltDeg = sunAlt;
-    const smooth = (a: number, b: number, x: number) => {
-      const t = clampf((x - a) / (b - a), 0, 1);
-      return t * t * (3 - 2 * t);
-    };
-    // Langit siang hanya untuk benda beratmosfer; Bulan/benda udara tipis
-    // tetap hitam dengan bintang terlihat bahkan di siang hari.
-    const daySky = _daySkyColor(body);
-    const dayF = daySky ? smooth(-4, 2, sunAlt) : 0;
-    if (ctx.skyFx) {
-      ctx.skyFx.milkyway.uniforms['uOpacity']!.value = 1 - dayF;
-      ctx.skyFx.starMat.uniforms['uOpacity']!.value = 1 - dayF;
-    }
-    const bg = ctx.scene.background as THREE.Color;
-    if (bg) {
-      if (!daySky) bg.copy(_cNight);
-      else if (sunAlt < 0) bg.lerpColors(_cNight, _cTwilight, clampf((sunAlt + 7) / 7, 0, 1));
-      else bg.lerpColors(_cTwilight, daySky, clampf(sunAlt / 10, 0, 1));
-    }
-
-    // haze atmosfer di permukaan (jarak pandang memudar ke warna langit)
-    const hazeK = daySky
-      ? Math.min(400, (0.04 / Math.max(1e-6, s.altFrac * body.radiusKm))
-        * (body.key === 'venus' ? 2.2 : body.key === 'mars' ? 0.3 : body.name === 'Titan' ? 1.6 : 1)
-        * (0.15 + 0.85 * clampf((sunAlt + 4) / 10, 0, 1)))
-      : 0;
-    _cHaze.copy(daySky ?? _cNight);
-    if (daySky) {
-      const sunsetAmt = Math.exp(-((sunAlt / 4) * (sunAlt / 4)));
-      _cHaze.lerp(_cSunset, sunsetAmt * 0.8);
-      if (sunAlt < 0) _cHaze.multiplyScalar(clampf(1 + sunAlt / 8, 0.12, 1));
-    }
-    for (const mat of [body.material, s.patch?.material as THREE.ShaderMaterial | undefined]) {
-      if (mat?.uniforms['uHazeStrength']) {
-        mat.uniforms['uHazeStrength']!.value = hazeK;
-        (mat.uniforms['uHazeColor']!.value as THREE.Color).copy(_cHaze);
+    if (restoreFocus && body) {
+      this.focusBody(body);
+      const cs = this.ctx.cameraState;
+      if (cs.target === body) {
+        // Keluar POV harus kembali ke orbit dekat benda itu, bukan ke
+        // bingkai seluruh sistem satelit (auto-fit akan menarik kamera
+        // sampai satelit terjauh masuk layar).
+        cs.followAutoFit = false;
+        cs.userZoomed = true;
+        cs.followDist = body.radiusKm * (body.ringMesh ? 6 : 3.4);
+        cs.followPitch = 0.32;
       }
     }
   }
 
+  /** Muat ulang tekstur POV setelah tingkat kualitas diganti. */
+  refreshSurface(): void {
+    this.surface.refreshTextures();
+  }
   /* ---------------- kecepatan otomatis ---------------- */
   private nearestSurfaceDist(pos: THREE.Vector3): number {
     let min = Infinity;
@@ -795,7 +526,7 @@ export class CameraController {
     const ctx = this.ctx;
     const cs = ctx.cameraState;
     if (this.surface.active) {
-      this.updateSurface(dt);
+      this.surface.update(dt);
       return;
     }
     this.updateTour(dt);

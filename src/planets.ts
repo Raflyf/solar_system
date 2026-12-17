@@ -19,6 +19,19 @@ import {
 import { makeGlowTexture, makeRingStripesTexture, proceduralTexture, type TextureStore } from './textures';
 import { clampf, type Ctx, type RuntimeBody } from './state';
 
+/** Peta normal NASA yang tersedia (2k, ekuirektangular). */
+const NORMAL_BASES = new Set([
+  'mercury', 'mars', 'moon', 'io', 'europa', 'ganymede', 'callisto',
+  'rhea', 'iapetus', 'phobos', 'deimos', 'titania', 'triton', 'earth_day',
+]);
+
+async function loadNormalFor(textures: TextureStore, texFile: string | null): Promise<THREE.Texture | null> {
+  if (!texFile) return null;
+  const base = texFile.replace(/\.jpg$/i, '');
+  if (!NORMAL_BASES.has(base)) return null;
+  return textures.loadNormal(`${base}_normal.jpg`);
+}
+
 export const PLANET_VERT = [
   '#include <common>',
   '#include <logdepthbuf_pars_vertex>',
@@ -40,12 +53,15 @@ export const PLANET_FRAG = [
   '#include <logdepthbuf_pars_fragment>',
   'uniform sampler2D uDay;',
   'uniform sampler2D uNight;',
+  'uniform sampler2D uNormal;',
   'uniform vec3 uSunPos;',
   'uniform vec3 uAtmoColor;',
   'uniform float uAtmoStrength;',
   'uniform float uSpec;',
   'uniform float uNightStrength;',
   'uniform float uCloudOnly;',
+  'uniform float uHasNormal;',
+  'uniform float uBump;',
   'uniform vec3 uHazeColor;',
   'uniform float uHazeStrength;',
   'varying vec2 vUv;',
@@ -53,40 +69,44 @@ export const PLANET_FRAG = [
   'varying vec3 vPosW;',
   'void main() {',
   '  #include <logdepthbuf_fragment>',
-  '  vec3 N = normalize(vNormalW);',
+  '  vec3 Ng = normalize(vNormalW);',
+  '  vec3 N = Ng;',
+  '  if (uHasNormal > 0.5) {',
+  '    vec3 ref = abs(Ng.y) > 0.985 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);',
+  '    vec3 T = normalize(cross(ref, Ng));',
+  '    vec3 B = cross(Ng, T);',
+  '    vec3 nm = texture2D(uNormal, vUv).xyz * 2.0 - 1.0;',
+  '    nm.xy *= uBump;',
+  '    N = normalize(T * nm.x + B * nm.y + Ng * max(nm.z, 0.3));',
+  '  }',
   '  vec3 L = normalize(uSunPos - vPosW);',
   '  vec3 V = normalize(cameraPosition - vPosW);',
   '  float ndl = dot(N, L);',
-  '  float dayF = smoothstep(-0.12, 0.32, ndl);',
+  '  float ndlG = dot(Ng, L);',
+  '  float dayF = smoothstep(-0.12, 0.32, ndlG);',
   '  vec3 dayTex = texture2D(uDay, vUv).rgb;',
   '  vec3 col;',
   '  float alpha = 1.0;',
   '  if (uCloudOnly > 0.5) {',
-  // awan: alpha dari luminansi peta awan, gelap di sisi malam, jingga di senja
   '    float ca = texture2D(uDay, vUv).r;',
   '    vec3 ccol = vec3(1.0) * (0.05 + 0.95 * dayF);',
-  '    ccol *= mix(vec3(1.0, 0.52, 0.28), vec3(1.0), smoothstep(-0.06, 0.30, ndl));',
+  '    ccol *= mix(vec3(1.0, 0.52, 0.28), vec3(1.0), smoothstep(-0.06, 0.30, ndlG));',
   '    col = ccol;',
   '    alpha = ca * 0.92;',
   '  } else {',
   '    float diffuse = clamp(ndl, 0.0, 1.0);',
   '    vec3 lit = dayTex * (0.028 + 1.02 * pow(diffuse, 0.85));',
-  // lampu kota: hanya sisi malam, hangat
-  '    vec3 night = texture2D(uNight, vUv).rgb * uNightStrength * (1.0 - smoothstep(-0.18, 0.22, ndl));',
+  '    vec3 night = texture2D(uNight, vUv).rgb * uNightStrength * (1.0 - smoothstep(-0.18, 0.22, ndlG));',
   '    night *= vec3(1.15, 0.92, 0.62) * 1.8;',
-  // kilau specular (samudra Bumi): masker dari selisih biru-merah tekstur
   '    vec3 H = normalize(L + V);',
   '    float oceanMask = clamp((dayTex.b - dayTex.r) * 4.0, 0.0, 1.0);',
-  '    float spec = pow(max(dot(N, H), 0.0), 90.0) * uSpec * oceanMask * dayF;',
-  // rim atmosfer Fresnel
-  '    float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);',
+  '    float spec = pow(max(dot(Ng, H), 0.0), 90.0) * uSpec * oceanMask * dayF;',
+  '    float fres = pow(1.0 - max(dot(Ng, V), 0.0), 3.0);',
   '    vec3 rim = uAtmoColor * fres * uAtmoStrength * (0.12 + 0.88 * dayF) * 0.55;',
-  // pita senja hangat di terminator
-  '    float term = exp(-pow(ndl * 3.4, 2.0));',
+  '    float term = exp(-pow(ndlG * 3.4, 2.0));',
   '    vec3 sunset = vec3(1.0, 0.42, 0.16) * term * 0.09 * (0.35 + dayTex);',
   '    col = lit + night + vec3(spec) + rim + sunset;',
   '  }',
-  // kabut atmosfer tipis (hanya diaktifkan dari mode permukaan)
   '  float camDistH = length(vPosW - cameraPosition);',
   '  float hazeF = 1.0 - exp(-uHazeStrength * uHazeStrength * camDistH * camDistH);',
   '  col = mix(col, uHazeColor, clamp(hazeF, 0.0, 1.0));',
@@ -340,6 +360,9 @@ export async function buildPlanets(
         const isEarth = b.isEarth;
         const tex = await textures.loadSurface(b.texFile, b.colorHex);
         b.material.uniforms['uDay'] && (b.material.uniforms['uDay']!.value = tex);
+        const normal = await loadNormalFor(textures, b.texFile);
+        if (b.material.uniforms['uNormal']) b.material.uniforms['uNormal']!.value = normal ?? tex;
+        if (b.material.uniforms['uHasNormal']) b.material.uniforms['uHasNormal']!.value = normal ? 1 : 0;
         if (isEarth) {
           const night = await textures.loadSurface('earth_night.jpg', 0x0a0f18);
           b.material.uniforms['uNight'] && (b.material.uniforms['uNight']!.value = night);
@@ -348,6 +371,9 @@ export async function buildPlanets(
             const cm = cloudMesh.material as THREE.ShaderMaterial;
             cm.uniforms['uDay']!.value = await textures.loadSurface('earth_clouds.jpg', 0xffffff);
           }
+        }
+        if (b.material.uniforms['uHasNormal']) {
+          b.material.uniforms['uBump']!.value = b.def?.atmo ? (isEarth ? 0.9 : 0.5) : 1.2;
         }
       }
     },
@@ -376,24 +402,28 @@ async function buildPlanetBody(
   const radiusU = def.radiusKm / RAD_KM;
   const isEarth = def.key === 'earth';
   const dayTex = await textures.loadSurface(def.tex, def.color);
+  const normalTex = await loadNormalFor(textures, def.tex);
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uDay: { value: dayTex },
       uNight: { value: isEarth ? earthNightTex : dayTex },
+      uNormal: { value: normalTex ?? dayTex },
       uSunPos: sunPosUniform,
       uAtmoColor: { value: new THREE.Color(def.atmo?.color ?? 0x000000) },
       uAtmoStrength: { value: def.atmo?.strength ?? 0 },
       uSpec: { value: def.spec },
       uNightStrength: { value: isEarth ? 1 : 0 },
       uCloudOnly: { value: 0 },
-        uHazeColor: { value: new THREE.Color(0x000000) },
-        uHazeStrength: { value: 0 },
+      uHasNormal: { value: normalTex ? 1 : 0 },
+      uBump: { value: def.atmo ? (isEarth ? 0.9 : 0.5) : 1.2 },
+      uHazeColor: { value: new THREE.Color(0x000000) },
+      uHazeStrength: { value: 0 },
     },
     vertexShader: PLANET_VERT,
     fragmentShader: PLANET_FRAG,
   });
-  const segW = radiusU > 40 ? 72 : 56;
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radiusU, segW, Math.max(24, segW * 2 / 3)), mat);
+  const segW = radiusU > 40 ? 128 : 96;
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radiusU, segW, Math.max(36, Math.round(segW * 2 / 3))), mat);
   if (def.flattening > 0) mesh.scale.set(1, 1 - def.flattening, 1);
   mesh.userData['bodyId'] = def.key;
   spin.add(mesh);
@@ -418,12 +448,15 @@ async function buildPlanetBody(
       uniforms: {
         uDay: { value: earthCloudTex },
         uNight: { value: earthCloudTex },
+        uNormal: { value: earthNightTex },
         uSunPos: sunPosUniform,
         uAtmoColor: { value: new THREE.Color(0x000000) },
         uAtmoStrength: { value: 0 },
         uSpec: { value: 0 },
         uNightStrength: { value: 0 },
         uCloudOnly: { value: 1 },
+        uHasNormal: { value: 0 },
+        uBump: { value: 0 },
         uHazeColor: { value: new THREE.Color(0x000000) },
         uHazeStrength: { value: 0 },
       },
@@ -529,23 +562,27 @@ async function buildMoonBody(
 
   const radiusU = m.radiusKm / RAD_KM;
   const dayTex = m.tex ? await textures.loadSurface(m.tex, m.color) : proceduralTexture(m.color, moonIndex + 3);
+  const normalTex = await loadNormalFor(textures, m.tex);
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uDay: { value: dayTex },
       uNight: { value: dayTex },
+      uNormal: { value: normalTex ?? dayTex },
       uSunPos: sunPosUniform,
       uAtmoColor: { value: new THREE.Color(0x000000) },
       uAtmoStrength: { value: 0 },
       uSpec: { value: 0.01 },
       uNightStrength: { value: 0 },
       uCloudOnly: { value: 0 },
-        uHazeColor: { value: new THREE.Color(0x000000) },
-        uHazeStrength: { value: 0 },
+      uHasNormal: { value: normalTex ? 1 : 0 },
+      uBump: { value: 1.35 },
+      uHazeColor: { value: new THREE.Color(0x000000) },
+      uHazeStrength: { value: 0 },
     },
     vertexShader: PLANET_VERT,
     fragmentShader: PLANET_FRAG,
   });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(Math.max(radiusU, 0.0018), 36, 24), mat);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(Math.max(radiusU, 0.0018), 72, 48), mat);
   mesh.userData['bodyId'] = `${m.hostKey}:${m.name}`;
   spin.add(mesh);
   ctx.pickables.push(mesh);

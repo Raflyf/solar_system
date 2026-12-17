@@ -43,6 +43,11 @@ const _v3 = new THREE.Vector3();
 const _v4 = new THREE.Vector3();
 const _v5 = new THREE.Vector3();
 const _v6 = new THREE.Vector3();
+const _v7 = new THREE.Vector3();
+const _v8 = new THREE.Vector3();
+const _v9 = new THREE.Vector3();
+const _v10 = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
 const _q = new THREE.Quaternion();
 const _e = new THREE.Euler(0, 0, 0, 'YXZ');
 const _c64 = new Float64Array(3);
@@ -667,6 +672,10 @@ export class JetGame implements JetApi {
       document.getElementById('btnJet')?.classList.remove('jet-on');
       if (this.group) this.group.visible = true;
       ctx.cameraState.vel.copy(this.relVel);
+      if (ctx.camera.fov !== 55) {
+        ctx.camera.fov = 55;
+        ctx.camera.updateProjectionMatrix();
+      }
       this.showToast('Mode jet nonaktif. Wahana diparkir: tekan J untuk terbang lagi.', 2600);
     }
   }
@@ -1005,11 +1014,11 @@ export class JetGame implements JetApi {
 
     _e.set(-this.pitch, this.yaw, this.bank);
     _q.setFromEuler(_e);
-    const fwd = dirFromAngles(this.yaw, this.pitch, new THREE.Vector3());
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(_q);
-    const upL = new THREE.Vector3(0, 1, 0).applyQuaternion(_q);
+    const fwd = dirFromAngles(this.yaw, this.pitch, _v7);
+    const right = _v8.set(1, 0, 0).applyQuaternion(_q);
+    const upL = _v9.set(0, 1, 0).applyQuaternion(_q);
 
-    const acc = new THREE.Vector3();
+    const acc = _v10.set(0, 0, 0);
     const thrustOn = !!(keys['KeyW'] || keys['ArrowUp']);
     if (thrustOn) acc.addScaledVector(fwd, THRUST * this.throttle * (boosting ? BOOST_MULT : 1) * (limp ? 0.12 : 1));
     if (keys['KeyS'] || keys['ArrowDown']) acc.addScaledVector(fwd, -12 * (limp ? 0.2 : 1));
@@ -1317,7 +1326,7 @@ export class JetGame implements JetApi {
     if (tailLen > 1) {
       this.cometHolder.visible = true;
       _v2.copy(_v1).normalize();
-      this.cometHolder.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), _v2);
+      this.cometHolder.quaternion.setFromUnitVectors(_up, _v2);
       this.cometTail.scale.set(tailLen * 0.05 + 0.4, tailLen, tailLen * 0.05 + 0.4);
       this.cometTail.position.set(0, tailLen * 0.5, 0);
       (this.cometTail.material as THREE.MeshBasicMaterial).opacity = clampf(0.5 - distAU * 0.03, 0.05, 0.4);

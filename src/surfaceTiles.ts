@@ -1,263 +1,227 @@
 /**
- * Detail permukaan POV dari tileorbit RESMI — bukan karangan.
+ * Pyramid tile permukaan POV dari citra resmi (bukan karangan).
  *
- * Sumber per benda (dirantai: dicoba berurutan sampai berhasil):
- * - Bumi  : Esri World Imagery (XYZ WebMercator, CORS publik, detail
- *           udara/satelit setara peta daring) lalu NASA GIBS
- *           BlueMarble_ShadedRelief_Bathymetry (~250 m/px).
- *           Atribusi wajib: "Imagery © Esri, Maxar, Earthstar Geographics".
- * - Mars  : NASA Trek `Mars_Viking_MDIM21_ClrMosaic_global_232m`
- * - Bulan : NASA Trek `LRO_LOLA_ClrShade_Global_128ppd_v04`
- *           (hillshade elevasi asli; ditampilkan grayscale)
- * - Io    : NASA Trek `Io_GalileoSSI_Voyager_Global_Mosaic_1km`
+ * - `merc`: tile Web Mercator 256 px (Esri World Imagery untuk Bumi).
+ *   `x = bujur`, `y = Mercator`, zoom 0..18; z19 di banyak daerah masih
+ *   berupa tile placeholder abu-abu HTTP 200 sehingga ditolak `tileImageUsable`.
+ * - `grid`: tile global NASA Trek 2:1 (`w = 2^(z+1)`, `h = 2^z`, baris 0 =
+ *   kutub utara), untuk Bulan, Mars, Merkurius, Venus, dan satelit.
  *
- * Struktur matriks tile Trek/GIBS diambil dari Capabilities WMTS resmi
- * DAN probe HTTP empiris per level (Trek Moon berhenti di zoom 5,
- * Io di zoom 4 — zoom lebih tinggi semua 404).
- * Benda lain memakai peta global NASA yang sama dengan permukaan
- * planetnya. Tidak ada tekstur prosedural di permukaan mana pun.
+ * Semua tile di-cache sebagai HTMLImageElement; tekstur GPU dibuat oleh
+ * pemanggil lewat `loadTileTexture`.
  */
 import * as THREE from 'three';
 
-interface TileSource {
-  kind: 'gibs' | 'trek' | 'xyz';
-  body?: string;
-  baseUrl?: string;
-  layer: string;
-  tms: string;
-  ext: string;
-  tileSize: number;
-  matrix: { w: number; h: number }[];
+export interface TilePyramid {
+  key: string;
+  kind: 'merc' | 'grid';
+  base: string;
+  ext: 'jpg' | 'png';
   maxZoom: number;
-  useZoom?: number;
+  label: string;
+  /** Tolak tile placeholder abu-abu seragam (Esri). */
+  probe?: boolean;
 }
 
-const GIBS_EARTH: TileSource = {
-  kind: 'gibs',
-  baseUrl: 'https://gibs.earthdata.nasa.gov/wmts/epsg4326/best',
-  layer: 'BlueMarble_ShadedRelief_Bathymetry',
-  tms: '500m', ext: 'jpg', tileSize: 256,
-  matrix: [
-    { w: 2, h: 1 }, { w: 3, h: 2 }, { w: 5, h: 3 }, { w: 10, h: 5 },
-    { w: 20, h: 10 }, { w: 40, h: 20 }, { w: 80, h: 40 }, { w: 160, h: 80 },
-  ],
-  maxZoom: 7,
+function grid(body: string, layer: string, ext: 'jpg' | 'png', maxZoom: number, label: string): TilePyramid {
+  return {
+    key: body.toLowerCase(),
+    kind: 'grid',
+    base: `https://trek.nasa.gov/tiles/${body}/EQ/${layer}/1.0.0/default/default028mm`,
+    ext, maxZoom, label,
+  };
+}
+
+const PYR: Record<string, TilePyramid> = {
+  earth: {
+    key: 'earth', kind: 'merc',
+    base: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile',
+    ext: 'jpg', maxZoom: 18, probe: true,
+    label: 'Esri World Imagery (© Esri, Maxar, Earthstar Geographics)',
+  },
+  moon: grid('Moon', 'LRO_WAC_Mosaic_Global_303ppd_v02', 'jpg', 8, 'NASA LRO WAC 303 ppd (NASA/GSFC/Arizona State University)'),
+  mars: grid('Mars', 'Mars_Viking_MDIM21_ClrMosaic_global_232m', 'jpg', 7, 'NASA Mars Viking MDIM21 232 m (USGS/JPL)'),
+  mercury: grid('Mercury', 'Mercury_MESSENGER_MDIS_Basemap_BDR_Mosaic_Global_166m', 'jpg', 7, 'NASA MESSENGER MDIS 166 m'),
+  venus: grid('Venus', 'Venus_Magellan_C3-MDIR_Global_Mosaic_2025m', 'png', 5, 'NASA Magellan C3-MDIR 2 km'),
+  io: grid('Io', 'Io_GalileoSSI_Voyager_Global_Mosaic_ClrMerge_1km', 'png', 4, 'NASA Galileo/Voyager Io 1 km'),
+  europa: grid('Europa', '20150218_europa_global_map_20000x10000', 'png', 5, 'NASA Galileo Europa 1 km'),
+  ganymede: grid('Ganymede', 'Ganymede_Voyager_GalileoSSI_global_mosaic_1km', 'png', 5, 'NASA Voyager/Galileo Ganymede 1 km'),
+  rhea: grid('Rhea', 'RH_120803_DLR_basemap', 'jpg', 4, 'NASA Cassini/DLR Rhea 1 km'),
+  iapetus: grid('Iapetus', 'Iapetus_Cassini_Voyager_mosaic_global_783m', 'jpg', 3, 'NASA Cassini/Voyager Iapetus 783 m'),
+  phobos: grid('Phobos', 'Phobos_Viking_Mosaic_40ppd_DLRcontrol', 'jpg', 5, 'NASA Viking/DLR Phobos 1,4 km'),
+  titan: grid('Titan', 'TitanISS2018June.proj.scale', 'jpg', 3, 'NASA Cassini ISS Titan (2018)'),
 };
 
-const ESRI_EARTH: TileSource = {
-  kind: 'xyz',
-  baseUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile',
-  layer: '', tms: '', ext: 'jpg', tileSize: 256,
-  matrix: [],
-  maxZoom: 18,
-};
-
-const CHAINS: Record<string, TileSource[]> = {
-  earth: [ESRI_EARTH, GIBS_EARTH],
-  mars: [{
-    kind: 'trek', body: 'Mars',
-    layer: 'Mars_Viking_MDIM21_ClrMosaic_global_232m',
-    tms: 'default028mm', ext: 'jpg', tileSize: 256,
-    // Terverifikasi empiris: z3=20, z4=20 (plat!), z5=40, z6=80, z7=160 kolom
-    matrix: [
-      { w: 3, h: 2 }, { w: 5, h: 3 }, { w: 10, h: 5 }, { w: 20, h: 10 },
-      { w: 20, h: 10 }, { w: 40, h: 20 }, { w: 80, h: 40 }, { w: 160, h: 80 },
-    ],
-    maxZoom: 7, useZoom: 5,
-  }],
-  moon: [{
-    kind: 'trek', body: 'Moon',
-    layer: 'LRO_LOLA_ClrShade_Global_128ppd_v04',
-    tms: 'default028mm', ext: 'png', tileSize: 256,
-    // Terverifikasi empiris: z2=5, z3=10, z4=20, z5=40 kolom; z6+ tidak ada
-    matrix: [
-      { w: 2, h: 1 }, { w: 3, h: 2 }, { w: 5, h: 3 }, { w: 10, h: 5 },
-      { w: 20, h: 10 }, { w: 40, h: 20 },
-    ],
-    maxZoom: 5,
-  }],
-  io: [{
-    kind: 'trek', body: 'Io',
-    layer: 'Io_GalileoSSI_Voyager_Global_Mosaic_1km',
-    tms: 'default028mm', ext: 'png', tileSize: 256,
-    // Terverifikasi empiris: z4=20 kolom, z5 tidak ada
-    matrix: [
-      { w: 2, h: 1 }, { w: 3, h: 2 }, { w: 5, h: 3 }, { w: 10, h: 5 },
-      { w: 20, h: 10 },
-    ],
-    maxZoom: 4,
-  }],
+const NO_TILE: Record<string, string> = {
+  bumi: 'earth', bulan: 'moon', merkurius: 'mercury',
 };
 
 export function surfaceSourceKey(bodyKey: string, bodyName: string): string | null {
   if (bodyKey === 'earth') return 'earth';
   if (bodyKey === 'mars') return 'mars';
-  if (bodyName === 'Bulan') return 'moon';
-  if (bodyName === 'Io') return 'io';
-  return null;
+  const lower = bodyName.toLowerCase();
+  const key = NO_TILE[lower] ?? lower;
+  return key in PYR ? key : null;
 }
 
-function gridDims(src: TileSource, z: number): { w: number; h: number } {
-  if (src.kind === 'xyz') {
+export function surfacePyramid(bodyKey: string, bodyName: string): TilePyramid | null {
+  const key = surfaceSourceKey(bodyKey, bodyName);
+  return key ? PYR[key] ?? null : null;
+}
+
+export interface LonLatBox {
+  latMin: number;
+  latMax: number;
+  lonMin: number;
+  lonMax: number;
+}
+
+const RAD = Math.PI / 180;
+
+function mercY(lat: number): number {
+  const s = Math.sin(Math.max(-85.0511, Math.min(85.0511, lat)) * RAD);
+  return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI);
+}
+
+function mercLat(y: number): number {
+  return (2 * Math.atan(Math.exp((0.5 - y) * 2 * Math.PI)) - Math.PI / 2) / RAD;
+}
+
+export function tileCols(p: TilePyramid, z: number): number {
+  return p.kind === 'merc' ? 2 ** z : 2 ** (z + 1);
+}
+
+export function tileRows(p: TilePyramid, z: number): number {
+  return 2 ** z;
+}
+
+/** Daftar tile akar (z0) yang menutupi seluruh bola. */
+export function rootTiles(p: TilePyramid): { x: number; y: number }[] {
+  return p.kind === 'merc' ? [{ x: 0, y: 0 }] : [{ x: 0, y: 0 }, { x: 1, y: 0 }];
+}
+
+export function tileBounds(p: TilePyramid, z: number, x: number, y: number): LonLatBox | null {
+  if (x < 0 || y < 0 || x >= tileCols(p, z) || y >= tileRows(p, z)) return null;
+  if (p.kind === 'merc') {
     const n = 2 ** z;
-    return { w: n, h: n };
+    return {
+      lonMin: (x / n) * 360 - 180,
+      lonMax: ((x + 1) / n) * 360 - 180,
+      latMin: Math.max(-85.0511, mercLat((y + 1) / n)),
+      latMax: Math.min(85.0511, mercLat(y / n)),
+    };
   }
-  return src.matrix[Math.max(0, Math.min(src.maxZoom, z))];
+  const cols = 2 ** (z + 1);
+  const rows = 2 ** z;
+  const latMax = 90 - (y / rows) * 180;
+  return {
+    lonMin: (x / cols) * 360 - 180,
+    lonMax: ((x + 1) / cols) * 360 - 180,
+    latMin: latMax - 180 / rows,
+    latMax,
+  };
 }
 
-function tileUrl(src: TileSource, z: number, row: number, col: number): string {
-  if (src.kind === 'xyz') return `${src.baseUrl}/${z}/${row}/${col}.${src.ext}`;
-  if (src.kind === 'gibs') {
-    return `${src.baseUrl}/${src.layer}/default/${src.tms}/${z}/${row}/${col}.${src.ext}`;
-  }
-  return `https://trek.nasa.gov/tiles/${src.body}/EQ/${src.layer}/1.0.0/default/${src.tms}/${z}/${row}/${col}.${src.ext}`;
-}
-
-function metersPerPixel(src: TileSource, z: number, circumferenceM: number, latDeg: number): number {
-  if (src.kind === 'xyz') {
-    return (156543.03392804097 * Math.cos((latDeg * Math.PI) / 180)) / 2 ** z;
-  }
-  const m = gridDims(src, z);
-  return circumferenceM / (m.w * src.tileSize);
-}
-
-function bestZoom(src: TileSource, circumferenceM: number, wantedMPerPx: number, latDeg: number): number {
-  if (src.useZoom !== undefined) return src.useZoom;
-  let best = 0;
-  let bestErr = Infinity;
-  for (let z = 0; z <= src.maxZoom; z++) {
-    const err = Math.abs(Math.log(metersPerPixel(src, z, circumferenceM, latDeg) / Math.max(0.05, wantedMPerPx)));
-    if (err < bestErr) { bestErr = err; best = z; }
-  }
-  return best;
-}
-
-function latTopOfRow(src: TileSource, z: number, row: number): number {
-  if (src.kind === 'xyz') {
-    const n = 2 ** z;
-    return (Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / n))) * 180) / Math.PI;
-  }
-  const m = gridDims(src, z);
-  return 90 - (row / m.h) * 180;
-}
-
-function rowForLat(src: TileSource, z: number, lat: number): number {
-  if (src.kind === 'xyz') {
-    const n = 2 ** z;
-    const latRad = (lat * Math.PI) / 180;
-    const y = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
-    return Math.floor(y);
-  }
-  const m = gridDims(src, z);
-  return Math.floor(((90 - lat) / 180) * m.h);
+export function tileUrl(p: TilePyramid, z: number, x: number, y: number): string {
+  return p.kind === 'merc'
+    ? `${p.base}/${z}/${y}/${x}`
+    : `${p.base}/${z}/${y}/${x}.${p.ext}`;
 }
 
 const imgCache = new Map<string, Promise<HTMLImageElement | null>>();
 
-function loadTile(url: string): Promise<HTMLImageElement | null> {
+function loadImage(url: string): Promise<HTMLImageElement | null> {
   const hit = imgCache.get(url);
-  if (hit) return hit;
+  if (hit) {
+    // segarkan urutan LRU
+    imgCache.delete(url);
+    imgCache.set(url, hit);
+    return hit;
+  }
   const p = new Promise<HTMLImageElement | null>((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
+    img.decoding = 'async';
+    let settled = false;
+    const done = (v: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => {
+      img.src = '';
+      imgCache.delete(url);
+      done(null);
+    }, 15000);
+    img.onload = () => done(img);
+    img.onerror = () => { imgCache.delete(url); done(null); };
     img.src = url;
   });
-  if (imgCache.size > 600) imgCache.clear();
+  if (imgCache.size > 700) {
+    const oldest = imgCache.keys().next().value;
+    if (oldest !== undefined) {
+      const pending = imgCache.get(oldest);
+      void pending;
+      imgCache.delete(oldest);
+    }
+  }
   imgCache.set(url, p);
   return p;
 }
 
-const SIZE = 2048;
-
-/**
- * Susun tekstur kanvas (ekuirektangular) untuk patch permukaan dari tile
- * asli di sekitar (lat, lon). Mencoba tiap sumber dalam rantai dan turun
- * zoom bila semua tile gagal. Null bila tidak ada yang berhasil.
- * Tekstur memakai repeat/offset agar cocok dengan UV bola penuh patch.
- */
-export async function loadPatchTexture(
-  bodyKey: string,
-  bodyName: string,
-  radiusKm: number,
-  lat: number,
-  lon: number,
-  spanDeg: number,
-): Promise<THREE.CanvasTexture | null> {
-  const key = surfaceSourceKey(bodyKey, bodyName);
-  if (!key) return null;
-  const circumferenceM = 2 * Math.PI * radiusKm * 1000;
-  const spanKm = (spanDeg * Math.PI / 180) * radiusKm * 1000;
-  const lonMin = lon - spanDeg / 2;
-  const lonMax = lon + spanDeg / 2;
-  const latMax = Math.min(89.9, lat + spanDeg / 2);
-  const latMin = Math.max(-89.9, lat - spanDeg / 2);
-  const latSpanEff = Math.max(0.01, latMax - latMin);
-
-  for (const src of CHAINS[key]) {
-    const zStart = bestZoom(src, circumferenceM, spanKm / SIZE, lat);
-    for (let z = zStart; z >= Math.max(0, zStart - 2); z--) {
-      const m = gridDims(src, z);
-      const colStart = Math.floor(((lonMin + 180) / 360) * m.w);
-      const colEnd = Math.floor(((lonMax + 180) / 360) * m.w);
-      const rowStart = rowForLat(src, z, latMax);
-      const rowEnd = rowForLat(src, z, latMin);
-      const jobs: { promise: Promise<HTMLImageElement | null>; dx: number; dy: number; dw: number; dh: number }[] = [];
-      for (let row = rowStart; row <= rowEnd; row++) {
-        if (row < 0 || row >= m.h) continue;
-        const tileLatTop = latTopOfRow(src, z, row);
-        const tileLatBot = latTopOfRow(src, z, row + 1);
-        const dy = ((latMax - tileLatTop) / latSpanEff) * SIZE;
-        const dh = ((tileLatTop - tileLatBot) / latSpanEff) * SIZE;
-        for (let col = colStart; col <= colEnd; col++) {
-          const wrappedCol = ((col % m.w) + m.w) % m.w;
-          const tileLon360 = (col / m.w) * 360;
-          const dx = ((tileLon360 - (lonMin + 180)) / spanDeg) * SIZE;
-          const dw = (360 / m.w / spanDeg) * SIZE;
-          jobs.push({ promise: loadTile(tileUrl(src, z, row, wrappedCol)), dx, dy, dw, dh });
-        }
-      }
-      if (!jobs.length) continue;
-      const attempt = document.createElement('canvas');
-      attempt.width = SIZE;
-      attempt.height = SIZE;
-      const g = attempt.getContext('2d')!;
-      g.fillStyle = '#101216';
-      g.fillRect(0, 0, SIZE, SIZE);
-      let loaded = 0;
-      const results = await Promise.all(jobs.map(async (j) => {
-        const img = await j.promise;
-        if (img) loaded++;
-        return { img, ...j };
-      }));
-      if (!loaded) continue;
-      // LRO_LOLA_ClrShade adalah hillshade bercolormap teal; relief-nya
-      // data asli, tetapi untuk permukaan ditampilkan grayscale.
-      if (key === 'moon') g.filter = 'grayscale(1)';
-      for (const r of results) {
-        if (!r.img) continue;
-        let sx = 0, sy = 0, sw = r.img.width, sh = r.img.height;
-        let dx = r.dx, dy = r.dy, dw = r.dw, dh = r.dh;
-        if (dx < 0) { sx = (-dx / dw) * sw; sw -= sx; dw += dx; dx = 0; }
-        if (dy < 0) { sy = (-dy / dh) * sh; sh -= sy; dh += dy; dy = 0; }
-        if (dx + dw > SIZE) dw = SIZE - dx;
-        if (dy + dh > SIZE) dh = SIZE - dy;
-        if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) continue;
-        try { g.drawImage(r.img, sx, sy, sw, sh, dx, dy, dw, dh); } catch { /* abaikan tile ini */ }
-      }
-      g.filter = 'none';
-      const tex = new THREE.CanvasTexture(attempt);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.wrapS = THREE.ClampToEdgeWrapping;
-      tex.wrapT = THREE.ClampToEdgeWrapping;
-      tex.anisotropy = 8;
-      // UV patch bersifat lokal 0..1 terhadap span patch, jadi kanvas
-      // dipakai apa adanya tanpa repeat/offset.
-      tex.needsUpdate = true;
-      return tex;
-    }
+/** Tile placeholder Esri: bidang abu-abu terang hampir seragam. */
+let probeCanvas: HTMLCanvasElement | null = null;
+export function tileImageUsable(img: HTMLImageElement): boolean {
+  if (!probeCanvas) {
+    probeCanvas = document.createElement('canvas');
+    probeCanvas.width = 16;
+    probeCanvas.height = 16;
   }
-  console.warn(`[solarium] tile asli untuk ${bodyName} gagal dimuat (patch memakai peta global)`);
-  return null;
+  const g = probeCanvas.getContext('2d', { willReadFrequently: true });
+  if (!g) return true;
+  try { g.drawImage(img, 0, 0, 16, 16); } catch { return true; }
+  let data: ImageData;
+  try { data = g.getImageData(0, 0, 16, 16); } catch { return true; }
+  const d = data.data;
+  let sum = 0;
+  const lums = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const l = d[i * 4]! * 0.299 + d[i * 4 + 1]! * 0.587 + d[i * 4 + 2]! * 0.114;
+    lums[i] = l;
+    sum += l;
+  }
+  const mean = sum / 256;
+  let varSum = 0;
+  for (let i = 0; i < 256; i++) varSum += (lums[i]! - mean) ** 2;
+  const sd = Math.sqrt(varSum / 256);
+  return !(mean > 188 && mean < 222 && sd < 9);
 }
+
+/** Muat gambar tile (cache global). Null bila 404/jaringan gagal. */
+export function loadTileImage(p: TilePyramid, z: number, x: number, y: number): Promise<HTMLImageElement | null> {
+  return loadImage(tileUrl(p, z, x, y));
+}
+
+/** Muat tile sebagai THREE.Texture; `tex` null bila gagal atau placeholder. */
+export async function loadTileTexture(
+  p: TilePyramid, z: number, x: number, y: number, anisotropy: number,
+): Promise<{ tex: THREE.Texture | null; placeholder: boolean }> {
+  const img = await loadTileImage(p, z, x, y);
+  if (!img) return { tex: null, placeholder: false };
+  if (p.probe && !tileImageUsable(img)) return { tex: null, placeholder: true };
+  const tex = new THREE.Texture(img);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = anisotropy;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return { tex, placeholder: false };
+}
+
+/** Ekspor mercator helpers untuk pemetaan geometri tile Mercator. */
+export function mercatorY(lat: number): number { return mercY(lat); }
+export function mercatorLat(y: number): number { return mercLat(y); }
