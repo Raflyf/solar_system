@@ -90,21 +90,29 @@ layar atau tambalan persegi.
   pandang. Arah pandang hanya memprioritaskan tile mana yang dimuat lebih
   dulu; menoleh ke atas/bawah tidak pernah mengganti tekstur yang sudah
   tampil.
-- Sebuah quad baru dipakai setelah keempat anaknya siap; selama menunggu,
-  induknya tetap tampil. Tidak ada alpha-fade, z-fighting, lubang hitam,
-  atau kedipan.
-- Setiap tile memakai jumlah segmen grid yang sama di semua tingkat zoom,
-  sehingga titik tepi anak yang berukuran setengah lebar selalu memuat
-  titik tepi induknya: tidak ada T-junction maupun garis terang di batas
-  LOD.
+- Setiap tile yang direncanakan langsung punya mesh: bila teksturnya belum
+  tiba, mesh memakai tekstur leluhur terdekat yang sudah ada (dipetakan ke
+  sub-persegi tile lewat offset/repeat) atau peta global. Tekstur asli hanya
+  mengganti uniform saat tiba, tanpa membangun ulang geometri/material,
+  sehingga tidak pernah ada lubang, kotak hitam, atau lompatan frame.
+- Sebuah quad baru dipecah ke empat anaknya setelah keempat mesh anak siap;
+  selama menunggu, induknya tetap tampil. Tidak ada alpha-fade atau
+  z-fighting. Tidak ada bola fallback di bawah tile untuk benda bertile;
+  benda tanpa sumber tile memakai satu bola peta global.
+- Segmen grid tiap tile dibulatkan ke pangkat dua dari rentang tile
+  (2x2 di zoom dalam, maks. 64x64 di akar), jadi anak selalu memakai tepat
+  separuh segmen induk: titik tepinya berimpit tanpa T-junction, sementara
+  beban geometri tetap ringan.
 - Warna tile detail memudar mulus ke peta global seiring jarak kamera
   (bukan seiring arah pandang), jadi batas antartile di kejauhan dan
   cakrawala tidak tampak sebagai kotak dengan warna berbeda.
-- Tepi tile memakai rok (skirt) keliling dan pita peta global 360° sedikit
-  di bawah permukaan sebagai penutup celah dan satu-satunya permukaan untuk
-  benda tanpa sumber tile. Fragmen di sisi jauh cakrawala sejati bola
-  dibuang di shader, sehingga siluet planet selalu mulus tanpa potongan
-  tile yang mengambang di atas cakrawala.
+- Tepi tile memakai rok (skirt) keliling. Fragmen di sisi jauh cakrawala
+  sejati bola (diuji pada radius permukaan, termasuk rok) dibuang di shader,
+  sehingga siluet planet selalu mulus tanpa potongan tile atau bidang datar
+  yang mengambang di atas cakrawala.
+- Pemuatan tile diprioritaskan per tingkat zoom (kasar dulu agar seluruh
+  permukaan cepat bertekstur nyata), lalu tile di frustum dan terdekat
+  kamera lebih dulu; hingga 16 permintaan berjalan bersamaan.
 - Ketinggian awal tiap benda disesuaikan dengan resolusi sumbernya agar
   citra tidak langsung tampak sebagai pembesaran ekstrem. Laju WASD naik
   mengikuti ketinggian (dekat tanah lambat, di orbit cepat); Shift 6x.

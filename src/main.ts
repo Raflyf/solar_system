@@ -598,6 +598,9 @@ function setupSurfaceBarFor(body: RuntimeBody): void {
   scrubAnchor = ctx.app.days;
   $<HTMLInputElement>('sbScrub').value = '0';
   $('sbScrubLabel').textContent = 'hari ini';
+  // Isi label (ketinggian, lintang, bujur) segera, tanpa menunggu frame
+  // render berikutnya.
+  updateSurfaceBar();
 }
 
 function updateSurfaceBar(): void {

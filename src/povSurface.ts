@@ -103,10 +103,13 @@ const SURFACE_FRAG = [
   '    fract(atan(pn.z, -pn.x) * 0.1591549431),',
   '    0.5 + asin(clamp(pn.y, -1.0, 1.0)) * 0.3183098862);',
   // Batas cakrawala sejati bola: fragmen di sisi jauh lengkung (termasuk
-  // segitiga chord tessellasi yang menjorok) dibuang agar siluet halus dan
-  // tidak ada potongan tile yang mengambang di atas cakrawala.
+  // segitiga chord tessellasi dan rok tile yang menjorok) dibuang agar
+  // siluet halus dan tidak ada potongan tile mengambang di atas cakrawala.
+  // Uji memakai radius permukaan (uRadius), bukan radius vertex, supaya rok
+  // yang turun di bawah permukaan ikut terpotong di horizon yang sama.
   '  vec3 nW = normalize(vPosW - vCenterW);',
-  '  if (dot(nW, cameraPosition - vPosW) <= 0.0) discard;',
+  '  vec3 pTop = vCenterW + nW * uRadius;',
+  '  if (dot(nW, cameraPosition - pTop) <= 0.0) discard;',
   '  vec2 uv = uUseLocal > 0.5 ? vUv : vUv * uDayRep + uDayOff;',
   '  float camD = length(vPosW - cameraPosition);',
   '  vec3 albedo = texture2D(uDay, uv).rgb;',
@@ -182,7 +185,7 @@ const shortKey = (key: string): string => {
   return (i >= 0 ? key.slice(i + 1) : key).toLowerCase();
 };
 
-const MAX_INFLIGHT = 8;
+const MAX_INFLIGHT = 16;
 const TILE_CACHE_MAX = 320;
 const TILE_CACHE_KEEP = 220;
 /** Radius tudung fallback sedikit di bawah tile agar tidak z-fight dan
@@ -190,8 +193,6 @@ const TILE_CACHE_KEEP = 220;
 const FALLBACK_SINK = 2.5e-5;
 /** Rok (skirt) keliling tile sebagai fraksi radius; menutup celah T-junction. */
 const SKIRT_DROP = 1.2e-4;
-/** Jumlah segmen grid tiap tile (sama untuk semua tingkat zoom). */
-const TILE_SEG = 32;
 
 interface TileEntry {
   key: string;
@@ -349,13 +350,16 @@ function buildTileGeometry(p: TilePyramid, z: number, x: number, y: number, radi
   if (!b) return null;
   const lonDeg = b.lonMax - b.lonMin;
   const latDeg = b.latMax - b.latMin;
-  // Segmen tetap per tile untuk semua tingkat zoom. Anak (setengah lebar
-  // tile) otomatis punya titik tepi dua kali lebih rapat yang memuat semua
-  // titik tepi induknya, sehingga tidak ada T-junction / garis terang di
-  // batas LOD.
-  const segX = TILE_SEG;
-  const segY = TILE_SEG;
   const merc = p.kind === 'merc';
+  // Segmen per tile dibulatkan ke pangkat dua dan dihitung dari rentang
+  // tile, sehingga anak (setengah rentang) selalu memakai tepat separuh
+  // segmen induk: titik tepinya berimpit (tanpa T-junction) tetapi tile
+  // zoom dalam tetap ringan (2x2), bukan 32x32.
+  const span = merc
+    ? Math.max(lonDeg / 360, Math.abs(mercatorY(b.latMax) - mercatorY(b.latMin)))
+    : Math.max(lonDeg, latDeg) / 360;
+  const segX = Math.max(2, Math.min(64, 2 ** Math.ceil(Math.log2(Math.max(1e-6, span / (1.5 / 360))))));
+  const segY = segX;
   const yTop = merc ? mercatorY(b.latMax) : 0;
   const yBot = merc ? mercatorY(b.latMin) : 0;
   return buildPatch(segX, segY, radius, radius * SKIRT_DROP, (u, v, rad, out) => {
@@ -759,25 +763,24 @@ export class SurfacePOV {
     });
   }
 
-  /** Bola peta global penuh di bawah tile: menutup celah antartile dan
-   *  menjadi satu-satunya permukaan untuk benda tanpa sumber tile.
-   *  Fragmen di luar cakrawala sejati dibuang di shader sehingga siluet
-   *  planet selalu mulus. */
+  /** Bola peta global untuk benda tanpa sumber tile. Benda bertile tidak
+   *  memakai bola ini: setiap tile punya mesh placeholder bertekstur peta
+   *  global sampai tekstur aslinya siap, sehingga tidak pernah ada lubang
+   *  dan tidak ada bola bawah yang menutupi tile di ketinggian rendah. */
   private updateFallback(): void {
     const body = this.body;
     if (!body) return;
     if (this.fallback) return;
-    const hasTiles = !!this.pyramid;
-    const underGeo = buildBandGeometry(
-      -90, 90, body.radiusKm * (1 - FALLBACK_SINK),
-      hasTiles ? 192 : 320, hasTiles ? 96 : 160,
+    if (this.pyramid) return;
+    const geo = buildBandGeometry(
+      -90, 90, body.radiusKm * (1 - FALLBACK_SINK), 320, 160,
     );
-    const underMat = this.makeMaterial(null, false);
-    const underMesh = new THREE.Mesh(underGeo, underMat);
-    underMesh.frustumCulled = false;
-    underMesh.renderOrder = -12;
-    body.spin.add(underMesh);
-    this.fallback = { mesh: underMesh, mat: underMat };
+    const mat = this.makeMaterial(null, false);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = -12;
+    body.spin.add(mesh);
+    this.fallback = { mesh, mat };
     this.patchSpan = 180;
   }
 
@@ -985,7 +988,10 @@ export class SurfacePOV {
             for (let dy = 0; dy < 2 && ready; dy++) {
               for (let dx = 0; dx < 2; dx++) {
                 const k = this.tiles.get(this.keyOf(e.z + 1, e.x * 2 + dx, e.y * 2 + dy));
-                if (!k || !k.texture) { ready = false; break; }
+                // Pecah hanya setelah mesh keempat anak siap (dibuat saat
+                // teksturnya tiba); tidak ada pembangunan mesh beruntun di
+                // momen perpecahan.
+                if (!k || !k.mesh) { ready = false; break; }
                 kids.push(k);
               }
             }
@@ -999,7 +1005,8 @@ export class SurfacePOV {
           }
         }
       }
-      if (e.texture) rendered.push(e);
+      this.ensureTileMesh(e);
+      if (e.mesh) rendered.push(e);
     };
     for (const r of rootTiles(p)) {
       const e = this.tiles.get(this.keyOf(0, r.x, r.y));
@@ -1055,8 +1062,10 @@ export class SurfacePOV {
       for (let i = 0; i < this.queue.length; i++) {
         const e = this.queue[i]!;
         if (e.state !== 'queued' || e.wanted !== this.stamp) continue;
-        // zoom kasar dulu (fallback cepat terlihat), lalu terdekat kamera
-        const score = e.z * 1e6 + e.dist;
+        // Zoom kasar dulu agar seluruh permukaan cepat bertekstur nyata
+        // (bukan peta global), lalu naik ke zoom detail; di dalam satu
+        // tingkat, tile di frustum dan terdekat kamera didahulukan.
+        const score = e.z * 1e6 + (e.inView ? 0 : 1e7) + e.dist;
         if (score < bestScore) { bestScore = score; best = i; }
       }
       if (best < 0) break;
@@ -1101,20 +1110,54 @@ export class SurfacePOV {
     });
   }
 
-  private buildTileMesh(e: TileEntry): void {
-    const body = this.body;
-    const p = this.pyramid;
-    if (!body || !p || !e.texture) return;
-    if (!tileBounds(p, e.z, e.x, e.y)) return;
-    const geo = buildTileGeometry(p, e.z, e.x, e.y, body.radiusKm);
-    if (!geo) { e.texture.dispose(); e.texture = null; e.state = 'failed'; return; }
-    const mat = this.makeMaterial(e.texture, true);
+  /** Mesh placeholder untuk tile yang belum bertekstur. Bila leluhurnya
+   *  sudah bertekstur, tekstur leluhur dipetakan ke sub-persegi tile ini
+   *  (uDayOff/uDayRep) sehingga tampilannya identik dengan induk dan tidak
+   *  ada kotak peta global yang tiba-tiba muncul. Bila belum ada, peta
+   *  global dipakai lewat uvEq. Tekstur asli hanya mengganti uniform saat
+   *  tiba, tanpa membangun ulang geometri/material. */
+  private ensureTileMesh(e: TileEntry): void {
+    if (e.mesh || !this.body || !this.pyramid) return;
+    const geo = buildTileGeometry(this.pyramid, e.z, e.x, e.y, this.body.radiusKm);
+    if (!geo) return;
+    let ancTex: THREE.Texture | null = null;
+    let offU = 0, offV = 0, rep = 1;
+    let cz = e.z, cx = e.x, cy = e.y;
+    while (cz > 0) {
+      const dx = cx & 1, dy = cy & 1;
+      offU += dx * 0.5 * rep;
+      offV += dy * 0.5 * rep;
+      rep *= 0.5;
+      cx >>= 1; cy >>= 1; cz--;
+      const anc = this.tiles.get(this.keyOf(cz, cx, cy));
+      if (anc?.texture) { ancTex = anc.texture; break; }
+    }
+    const mat = this.makeMaterial(null, true);
+    if (ancTex) {
+      mat.uniforms['uDay']!.value = ancTex;
+      mat.uniforms['uUseLocal']!.value = 0;
+      (mat.uniforms['uDayRep']!.value as THREE.Vector2).set(rep, rep);
+      (mat.uniforms['uDayOff']!.value as THREE.Vector2).set(offU, offV);
+      mat.uniforms['uGlobalMix']!.value = 0;
+    } else {
+      mat.uniforms['uGlobalMix']!.value = 1;
+    }
     const mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false;
     mesh.visible = false;
-    body.spin.add(mesh);
+    this.body.spin.add(mesh);
     e.mesh = mesh;
     e.mat = mat;
-    e.visible = false;
+  }
+
+  private buildTileMesh(e: TileEntry): void {
+    if (!e.texture) return;
+    this.ensureTileMesh(e);
+    const mat = e.mat;
+    if (!mat) return;
+    mat.uniforms['uDay']!.value = e.texture;
+    mat.uniforms['uUseLocal']!.value = 1;
+    const globalDay = this.body?.material?.uniforms['uDay']?.value as THREE.Texture | undefined;
+    mat.uniforms['uGlobalMix']!.value = globalDay && e.texture !== globalDay ? 1 : 0;
   }
 }
